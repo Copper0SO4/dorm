@@ -9,30 +9,26 @@ Future<void> showBotApiDialog(
   BuildContext context,
   DormController controller, {
   BotApiSettings api = const BotApiSettings(),
-  bool forCards = false,
 }) => showDialog<void>(
   context: context,
-  builder: (_) =>
-      _BotApiDialog(controller: controller, api: api, forCards: forCards),
+  builder: (_) => _BotApiDialog(controller: controller, api: api),
 );
 
 class _BotApiDialog extends StatefulWidget {
-  const _BotApiDialog({
-    required this.controller,
-    required this.api,
-    this.forCards = false,
-  });
+  const _BotApiDialog({required this.controller, required this.api});
 
   final DormController controller;
   final BotApiSettings api;
-  final bool forCards;
 
   @override
   State<_BotApiDialog> createState() => _BotApiDialogState();
 }
 
-class _ProviderDraft {
-  _ProviderDraft({
+class _PresetDraft {
+  _PresetDraft({
+    required this.id,
+    required this.name,
+    required this.provider,
     required this.baseUrl,
     required this.model,
     required this.apiKey,
@@ -40,50 +36,82 @@ class _ProviderDraft {
     this.modelInfo,
   });
 
+  final String id;
+  String name;
+  BotProvider provider;
   String baseUrl;
   String model;
   String apiKey;
   BotEffort effort;
   BotModel? modelInfo;
+
+  BotConfigPreset toPreset() => BotConfigPreset(
+    id: id,
+    name: name.trim().isEmpty ? provider.label : name.trim(),
+    provider: provider,
+    baseUrl: baseUrl.trim(),
+    model: model.trim(),
+    apiKey: apiKey.trim(),
+    effort: effort,
+    modelInfo: modelInfo,
+  );
 }
 
 class _BotApiDialogState extends State<_BotApiDialog> {
   late final DormPreferences _prefs = widget.controller.repository.preferences;
-  late final _stored = BotProfile.fromPreferences(_prefs);
-  late final Map<BotProvider, _ProviderDraft> _slots = {
-    for (final p in BotProvider.values)
-      p: (() {
-        final prof = BotProfile.forProvider(_prefs, p);
-        return _ProviderDraft(
-          baseUrl: prof.baseUrl,
-          model: prof.model,
-          apiKey: prof.apiKey,
-          effort: prof.effectiveEffort,
-          modelInfo: prof.modelInfo,
-        );
-      })(),
-  };
-  late var _enabled = _stored.enabled;
-  late var _provider = _stored.provider;
-  late var _effort = _slots[_stored.provider]!.effort;
-  late final _base = TextEditingController(
-    text: _slots[_stored.provider]!.baseUrl,
-  );
-  late final _model = TextEditingController(
-    text: _slots[_stored.provider]!.model,
-  );
-  late final _key = TextEditingController(
-    text: _slots[_stored.provider]!.apiKey,
-  );
-  late List<BotModel> _models = [?_slots[_stored.provider]!.modelInfo];
+  late final List<_PresetDraft> _presets;
+  late String _activeId;
+  late var _enabled = _prefs.botApiEnabled;
+
+  late final TextEditingController _name;
+  late final TextEditingController _base;
+  late final TextEditingController _model;
+  late final TextEditingController _key;
+  late BotProvider _provider;
+  late BotEffort _effort;
+  late List<BotModel> _models;
+
   var _loaded = false;
   var _obscure = true;
   String? _working;
   String? _error;
   String? _success;
 
-  void _syncCurrentSlot() {
-    final slot = _slots[_provider]!;
+  @override
+  void initState() {
+    super.initState();
+    final (loadedPresets, activeId) = BotProfile.loadPresets(_prefs);
+    _presets = [
+      for (final p in loadedPresets)
+        _PresetDraft(
+          id: p.id,
+          name: p.name,
+          provider: p.provider,
+          baseUrl: p.baseUrl,
+          model: p.model,
+          apiKey: p.apiKey,
+          effort: p.effort,
+          modelInfo: p.modelInfo,
+        ),
+    ];
+    _activeId = activeId;
+    final current = _currentPreset;
+    _provider = current.provider;
+    _effort = current.effort;
+    _name = TextEditingController(text: current.name);
+    _base = TextEditingController(text: current.baseUrl);
+    _model = TextEditingController(text: current.model);
+    _key = TextEditingController(text: current.apiKey);
+    _models = [?current.modelInfo];
+  }
+
+  _PresetDraft get _currentPreset =>
+      _presets.firstWhere((p) => p.id == _activeId, orElse: () => _presets.first);
+
+  void _syncCurrentPreset() {
+    final slot = _currentPreset;
+    slot.name = _name.text.trim().isEmpty ? _provider.label : _name.text.trim();
+    slot.provider = _provider;
     slot.baseUrl = _base.text.trim();
     slot.model = _model.text.trim();
     slot.apiKey = _key.text.trim();
@@ -91,6 +119,61 @@ class _BotApiDialogState extends State<_BotApiDialog> {
     slot.modelInfo = _models
         .where((entry) => entry.id == slot.model)
         .firstOrNull;
+  }
+
+  void _loadPresetToEditors(_PresetDraft target) {
+    _activeId = target.id;
+    _provider = target.provider;
+    _effort = target.effort;
+    _name.text = target.name;
+    _base.text = target.baseUrl;
+    _model.text = target.model;
+    _key.text = target.apiKey;
+    _models = [?target.modelInfo];
+    _loaded = false;
+    _clearMessage();
+  }
+
+  void _selectPreset(String id) {
+    if (id == _activeId) return;
+    _syncCurrentPreset();
+    final target = _presets.firstWhere((p) => p.id == id);
+    setState(() => _loadPresetToEditors(target));
+  }
+
+  void _addPreset() {
+    _syncCurrentPreset();
+    final provider = _provider;
+    var index = _presets.length + 1;
+    var candidateName = '${provider.label} $index';
+    while (_presets.any((p) => p.name == candidateName)) {
+      index++;
+      candidateName = '${provider.label} $index';
+    }
+    final next = _PresetDraft(
+      id: 'preset_${DateTime.now().microsecondsSinceEpoch}',
+      name: candidateName,
+      provider: provider,
+      baseUrl: provider.defaultBase,
+      model: provider.defaultModel,
+      apiKey: '',
+      effort: provider.defaultEffort,
+    );
+    setState(() {
+      _presets.add(next);
+      _loadPresetToEditors(next);
+    });
+  }
+
+  void _deleteCurrentPreset() {
+    if (_presets.length <= 1) return;
+    final idx = _presets.indexWhere((p) => p.id == _activeId);
+    if (idx < 0) return;
+    setState(() {
+      _presets.removeAt(idx);
+      final next = _presets[idx.clamp(0, _presets.length - 1)];
+      _loadPresetToEditors(next);
+    });
   }
 
   BotProfile _draft({required String key, required bool enabled}) => BotProfile(
@@ -103,12 +186,14 @@ class _BotApiDialogState extends State<_BotApiDialog> {
     modelInfo: _models
         .where((entry) => entry.id == _model.text.trim())
         .firstOrNull,
+    presetName: _name.text.trim(),
   );
 
   String get _effectiveKey => _key.text.trim();
 
   @override
   void dispose() {
+    _name.dispose();
     _base.dispose();
     _model.dispose();
     _key.dispose();
@@ -130,15 +215,21 @@ class _BotApiDialogState extends State<_BotApiDialog> {
 
   void _switchProvider(BotProvider next) {
     if (next == _provider) return;
-    _syncCurrentSlot();
-    final target = _slots[next]!;
+    final prev = _provider;
     setState(() {
       _provider = next;
-      _base.text = target.baseUrl;
-      _model.text = target.model;
-      _key.text = target.apiKey;
-      _effort = target.effort;
-      _models = [?target.modelInfo];
+      if (_base.text.trim().isEmpty || _base.text.trim() == prev.defaultBase) {
+        _base.text = next.defaultBase;
+      }
+      if (_model.text.trim().isEmpty ||
+          _model.text.trim() == prev.defaultModel) {
+        _model.text = next.defaultModel;
+      }
+      if (_name.text.trim().isEmpty || _name.text.trim() == prev.label) {
+        _name.text = next.label;
+      }
+      _effort = next.defaultEffort;
+      _models = [];
       _loaded = false;
       _clearMessage();
     });
@@ -159,7 +250,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
       if (mounted) setState(() => _error = error.message);
     } catch (error) {
       if (mounted) {
-        setState(() => _error = errorText(error, fallback: 'API 请求失败'));
+        setState(() => _error = errorText(error, fallback: '无法连接电脑 API。'));
       }
     } finally {
       if (mounted) setState(() => _working = null);
@@ -206,7 +297,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
   });
 
   void _save() {
-    _syncCurrentSlot();
+    _syncCurrentPreset();
     final key = _effectiveKey;
     final profile = _draft(key: key, enabled: _enabled && key.isNotEmpty);
     final problem = profile.validate();
@@ -214,16 +305,10 @@ class _BotApiDialogState extends State<_BotApiDialog> {
       setState(() => _error = problem);
       return;
     }
-    final encodedSlots = <String, Map<String, String>>{
-      for (final entry in _slots.entries)
-        entry.key.name: {
-          'base': entry.value.baseUrl,
-          'model': entry.value.model,
-          'key': entry.value.apiKey,
-          'effort': entry.value.effort.name,
-          'metadata': entry.value.modelInfo?.encode() ?? '',
-        },
-    };
+    final encoded = BotProfile.encodePresets(
+      [for (final p in _presets) p.toPreset()],
+      _activeId,
+    );
     try {
       widget.controller.updatePreferences(
         (current) => current.copyWith(
@@ -234,9 +319,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
           botEffort: profile.effectiveEffort.name,
           botApiKey: profile.apiKey,
           botModelMetadata: profile.modelInfo?.encode() ?? '',
-          botProviderConfigs: DormPreferences.encodeProviderConfigs(
-            encodedSlots,
-          ),
+          botProviderConfigs: encoded,
         ),
       );
       Navigator.pop(context);
@@ -262,7 +345,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
       scrollable: true,
       title: const Text('AI 模型设置'),
       content: SizedBox(
-        width: 460,
+        width: 480,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 12,
@@ -270,22 +353,73 @@ class _BotApiDialogState extends State<_BotApiDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('启用 AI 接口'),
+              subtitle: const Text('仅保存在本机，不参与云同步'),
               value: _enabled,
               onChanged: busy
                   ? null
                   : (value) => setState(() => _enabled = value),
             ),
+            Text('已保存配置', style: theme.textTheme.labelLarge),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final preset in _presets)
+                  ChoiceChip(
+                    label: Text(
+                      preset.id == _activeId
+                          ? (_key.text.trim().isNotEmpty
+                                ? '${_name.text.trim().isEmpty ? _provider.label : _name.text.trim()} ✓'
+                                : (_name.text.trim().isEmpty
+                                      ? _provider.label
+                                      : _name.text.trim()))
+                          : (preset.apiKey.isNotEmpty
+                                ? '${preset.name} ✓'
+                                : preset.name),
+                    ),
+                    selected: preset.id == _activeId,
+                    onSelected: busy ? null : (_) => _selectPreset(preset.id),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 16),
+                  label: const Text('新建配置'),
+                  onPressed: busy ? null : _addPreset,
+                ),
+              ],
+            ),
+            Row(
+              spacing: 8,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _name,
+                    enabled: !busy,
+                    onChanged: (_) => setState(_clearMessage),
+                    decoration: const InputDecoration(
+                      labelText: '配置名称',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                if (_presets.length > 1)
+                  IconButton(
+                    tooltip: '删除当前配置',
+                    onPressed: busy ? null : _deleteCurrentPreset,
+                    icon: Icon(
+                      Icons.delete_outline,
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+            Text('接口协议', style: theme.textTheme.labelLarge),
             Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
                 for (final provider in BotProvider.values)
                   ChoiceChip(
-                    label: Text(
-                      _slots[provider]!.apiKey.isNotEmpty
-                          ? '${provider.label} ✓'
-                          : provider.label,
-                    ),
+                    label: Text(provider.label),
                     selected: _provider == provider,
                     onSelected: busy ? null : (_) => _switchProvider(provider),
                   ),
@@ -314,7 +448,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
                   children: [
                     if (_key.text.isNotEmpty)
                       IconButton(
-                        tooltip: '清空当前平台密钥',
+                        tooltip: '清空当前密钥',
                         onPressed: busy
                             ? null
                             : () => setState(() {

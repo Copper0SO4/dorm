@@ -1,6 +1,8 @@
 import 'package:dormos/domain/ai_flash_note.dart';
+import 'package:dormos/domain/matters.dart';
 import 'package:dormos/domain/models.dart';
 import 'package:dormos/domain/preferences.dart';
+import 'package:dormos/domain/schedule.dart';
 import 'package:dormos/game/bot_profile.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -63,110 +65,8 @@ void main() {
     });
   });
 
-  group('Group order proportional split', () {
-    test('splits discount and extra fees accurately to the exact cent', () {
-      final breakdown = calculateGroupOrder(
-        items: const [
-          GroupOrderItem(
-            memberId: 1,
-            memberName: '张三',
-            itemName: '黄焖鸡',
-            originalCents: 2400,
-          ),
-          GroupOrderItem(
-            memberId: 2,
-            memberName: '李四',
-            itemName: '盖浇饭',
-            originalCents: 1900,
-          ),
-          GroupOrderItem(
-            memberId: 3,
-            memberName: '王五',
-            itemName: '炒面',
-            originalCents: 1700,
-          ),
-        ],
-        discountCents: 1500,
-        extraFeeCents: 600,
-      );
-
-      expect(breakdown.subtotalCents, 6000);
-      expect(breakdown.finalTotalCents, 5100);
-      final sum = breakdown.shares.fold<int>(0, (s, item) => s + item.finalCents);
-      expect(sum, 5100);
-      expect(breakdown.biggestSaver?.memberName, '张三');
-
-      final bill = breakdown.toBillDraft(title: '中午外卖', payerId: 1);
-      expect(bill.sharedAmount, 0);
-      expect(bill.personalAmounts[1], 2040);
-      expect(bill.personalAmounts[2], 1615);
-      expect(bill.personalAmounts[3], 1445);
-    });
-  });
-
   group('AiFlashNoteService', () {
     const service = AiFlashNoteService();
-
-    test('decodes structured JSON with group order and matter', () {
-      const fakeReply = '''
-<think>parsing</think>
-```json
-{
-  "bills": [
-    {
-      "title": "黄焖鸡拼单",
-      "payer": "张三",
-      "amount_yuan": 51,
-      "participants": ["张三", "李四", "王五"],
-      "group_order": {
-        "discount_yuan": 15,
-        "extra_fee_yuan": 6,
-        "items": [
-          {"member": "张三", "item": "黄焖鸡", "original_yuan": 24},
-          {"member": "李四", "item": "盖浇饭", "original_yuan": 19},
-          {"member": "王五", "item": "炒面", "original_yuan": 17}
-        ]
-      }
-    }
-  ],
-  "matters": [
-    {
-      "title": "倒垃圾并交电费",
-      "owner": "李四",
-      "due_date": "2026-12-14",
-      "urgent": true,
-      "note": "宿舍门后两袋"
-    }
-  ],
-  "commentary": "张总大气垫付，其余两位记得赶紧转账！"
-}
-```
-''';
-      final result = service.decodeAiResponse(fakeReply, members);
-      expect(result.usedAi, isTrue);
-      expect(result.bills, hasLength(1));
-      expect(result.bills.first.isGroupOrder, isTrue);
-      expect(result.bills.first.totalCents, 5100);
-      expect(result.matters, hasLength(1));
-      expect(result.matters.first.ownerId, 2);
-      expect(result.matters.first.urgent, isTrue);
-      expect(result.commentary, contains('张总'));
-    });
-
-    test('parses simple bill and reminder offline', () {
-      final result = service.parseLocally(
-        input: '刚才张三垫付了36块买两桶水大家平摊，明天提醒李四倒垃圾',
-        members: members,
-        now: DateTime(2026, 12, 13),
-      );
-      expect(result.usedAi, isFalse);
-      expect(result.bills, hasLength(1));
-      expect(result.bills.first.payerId, 1);
-      expect(result.bills.first.totalCents, 3600);
-      expect(result.matters, hasLength(1));
-      expect(result.matters.first.ownerId, 2);
-      expect(result.matters.first.due, DateTime(2026, 12, 14));
-    });
 
     test('matches roommate nicknames like 老李 or 张总 when decoding AI JSON', () {
       const reply = '''
@@ -210,10 +110,6 @@ void main() {
       final draft = bill.toBillDraft();
       expect(draft.sharedAmount, 10200);
       expect(draft.personalAmounts[1], 300);
-
-      final receipt = bill.toReceiptBreakdown(members);
-      expect(receipt.finalTotalCents, 10500);
-      expect(receipt.shares, hasLength(3));
     });
 
     test('parses bill_time and generates follow-up when payer is missing', () {
@@ -271,6 +167,55 @@ void main() {
       expect(deepseek.effort, BotEffort.high);
     });
 
+    test('saves and loads multiple custom presets even for the same provider', () {
+      const p1 = BotConfigPreset(
+        id: 'p_flash',
+        name: 'Gemini 日常',
+        provider: BotProvider.gemini,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        model: 'gemini-2.5-flash',
+        apiKey: 'AIzaFlashKey',
+        effort: BotEffort.automatic,
+      );
+      const p2 = BotConfigPreset(
+        id: 'p_pro',
+        name: 'Gemini Pro 备用',
+        provider: BotProvider.gemini,
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        model: 'gemini-2.5-pro',
+        apiKey: 'AIzaProKey',
+        effort: BotEffort.high,
+      );
+      const p3 = BotConfigPreset(
+        id: 'p_relay',
+        name: '中转站 OpenAI',
+        provider: BotProvider.openai,
+        baseUrl: 'https://relay.example.com/v1',
+        model: 'gpt-5',
+        apiKey: 'sk-relay-key',
+        effort: BotEffort.medium,
+      );
+
+      final encoded = BotProfile.encodePresets([p1, p2, p3], 'p_pro');
+      final prefs = DormPreferences(
+        botApiEnabled: true,
+        botProvider: BotProvider.gemini.name,
+        botProviderConfigs: encoded,
+      );
+
+      final (loaded, activeId) = BotProfile.loadPresets(prefs);
+      expect(loaded, hasLength(3));
+      expect(activeId, 'p_pro');
+      expect(loaded[0].name, 'Gemini 日常');
+      expect(loaded[1].model, 'gemini-2.5-pro');
+      expect(loaded[2].baseUrl, 'https://relay.example.com/v1');
+
+      final active = BotProfile.fromPreferences(prefs);
+      expect(active.displayLabel, 'Gemini Pro 备用');
+      expect(active.apiKey, 'AIzaProKey');
+      expect(active.model, 'gemini-2.5-pro');
+    });
+
     test('extracts unknown_members for structured member mapping follow-up', () {
       const reply = '''
 {
@@ -312,6 +257,228 @@ void main() {
       expect(
         result.followUpQuestions.any((q) => q.contains('参与平摊')),
         isTrue,
+      );
+    });
+
+    test('decodes bill_payments, matter_updates, and chore_actions from context', () {
+      final ctx = DormAiContext(
+        recentBills: [
+          DormBillSnapshot(
+            bill: (
+              id: 12,
+              title: '疯狂星期四',
+              total: 10500,
+              payerId: 2,
+              payer: '李四',
+              createdAt: '2026-12-12T12:30:00',
+              supplyName: null,
+              outstanding: 7000,
+              personalAmount: 0,
+            ),
+            shares: const [
+              (memberId: 1, member: '张三', amount: 3500, personalAmount: 0, paid: 0),
+              (memberId: 2, member: '李四', amount: 3500, personalAmount: 0, paid: 3500),
+              (memberId: 3, member: '王五', amount: 3500, personalAmount: 0, paid: 0),
+            ],
+          ),
+        ],
+        settlements: const [
+          (
+            debtorId: 1,
+            debtor: '张三',
+            payerId: 2,
+            payer: '李四',
+            charges: [
+              (
+                billId: 12,
+                title: '疯狂星期四',
+                createdAt: '2026-12-12T12:30:00',
+                amount: 3500,
+              ),
+            ],
+          ),
+        ],
+        supplies: const [
+          (
+            id: 3,
+            name: '抽纸',
+            category: '日用品',
+            quantity: 2,
+            location: '书桌',
+            note: '',
+            status: PurchaseStatus.stocked,
+          ),
+        ],
+        matters: const [
+          (
+            id: 5,
+            title: '报修空调',
+            note: '',
+            ownerId: 1,
+            owner: '张三',
+            dueDay: '2026-12-14',
+            urgent: false,
+            status: MatterStatus.open,
+            createdAt: '2026-12-12T10:00:00',
+            completedAt: null,
+            archived: false,
+          ),
+        ],
+        chores: const [
+          (id: 1, title: '倒垃圾', cadence: Cadence.daily, active: true),
+          (id: 2, title: '扫地', cadence: Cadence.weekly, active: true),
+        ],
+        shifts: const [
+          (
+            id: 8,
+            taskId: 1,
+            title: '倒垃圾',
+            day: '2026-12-13',
+            memberId: 1,
+            member: '张三',
+            memberActive: true,
+            completedAt: null,
+          ),
+          (
+            id: 9,
+            taskId: 2,
+            title: '扫地',
+            day: '2026-12-13',
+            memberId: 2,
+            member: '李四',
+            memberActive: true,
+            completedAt: null,
+          ),
+        ],
+      );
+
+      const reply = '''
+{
+  "bills": [],
+  "bill_payments": [
+    {"bill_id": 12, "member": "老张", "amount_yuan": 0}
+  ],
+  "settlements": [
+    {"debtor": "张三", "payer": "李四", "amount_yuan": 0}
+  ],
+  "bill_deletes": [12],
+  "matters": [],
+  "matter_updates": [
+    {"matter_id": 5, "status": "done", "archive": false}
+  ],
+  "chore_actions": [
+    {"action": "complete_shift", "shift_id": 8},
+    {"action": "reassign_shift", "shift_id": 9, "to_member": "王五"},
+    {"action": "swap_shifts", "shift_id": 8, "second_shift_id": 9},
+    {"action": "add_chore", "title": "拖地", "cadence": "weekly", "start_date": "2026-12-14"},
+    {"action": "rename_chore", "chore_id": 1, "title": "清运垃圾"},
+    {"action": "archive_chore", "chore_id": 1},
+    {"action": "archive_chore", "chore_id": 2}
+  ],
+  "supply_actions": [
+    {"action": "add_supply", "name": "矿泉水", "category": "饮水", "quantity": 24, "location": "阳台", "status": "stocked"},
+    {"action": "update_supply", "supply_id": 3, "quantity": 0, "status": "needed"},
+    {"action": "mark_ordered", "supply_id": 3},
+    {"action": "receive_supply", "supply_id": 3, "units": 10},
+    {"action": "delete_supply", "supply_id": 3}
+  ],
+  "commentary": "账单付款、待办和卫生全都安排好了！"
+}
+''';
+      final result = service.decodeAiResponse(
+        reply,
+        members,
+        context: ctx,
+        now: DateTime(2026, 12, 13, 18, 0),
+      );
+      expect(result.billPayments, hasLength(1));
+      expect(result.billPayments.single.billId, 12);
+      expect(result.billPayments.single.memberId, 1);
+      expect(result.billPayments.single.amountCents, 3500);
+
+      expect(result.settlements, hasLength(1));
+      expect(result.settlements.single.debtorId, 1);
+      expect(result.settlements.single.payerId, 2);
+      expect(result.settlements.single.amountCents, 3500);
+
+      expect(result.billDeletes, hasLength(1));
+      expect(result.billDeletes.single.billId, 12);
+
+      expect(result.matterUpdates, hasLength(1));
+      expect(result.matterUpdates.single.matterId, 5);
+      expect(result.matterUpdates.single.targetStatus, MatterStatus.done);
+
+      expect(result.choreActions, hasLength(7));
+      expect(result.choreActions[0].type, FlashChoreActionType.completeShift);
+      expect(result.choreActions[1].type, FlashChoreActionType.reassignShift);
+      expect(result.choreActions[2].type, FlashChoreActionType.swapShifts);
+      expect(result.choreActions[2].secondShiftId, 9);
+      expect(result.choreActions[3].type, FlashChoreActionType.addChore);
+      expect(result.choreActions[4].type, FlashChoreActionType.renameChore);
+      expect(result.choreActions[4].newTitle, '清运垃圾');
+      expect(result.choreActions[5].type, FlashChoreActionType.archiveChore);
+      expect(result.choreActions[6].type, FlashChoreActionType.archiveChore);
+
+      expect(result.supplyActions, hasLength(5));
+      expect(result.supplyActions[0].type, FlashSupplyActionType.addSupply);
+      expect(result.supplyActions[0].quantity, 24);
+      expect(result.supplyActions[1].type, FlashSupplyActionType.updateSupply);
+      expect(result.supplyActions[1].status, PurchaseStatus.needed);
+      expect(result.supplyActions[2].type, FlashSupplyActionType.markOrdered);
+      expect(result.supplyActions[3].type, FlashSupplyActionType.receiveSupply);
+      expect(result.supplyActions[3].receiveUnits, 10);
+      expect(result.supplyActions[4].type, FlashSupplyActionType.deleteSupply);
+    });
+
+    test('decodes structured clarifications with time-granularity options', () {
+      const reply = '''
+{
+  "bills": [],
+  "bill_payments": [],
+  "matters": [],
+  "clarifications": [
+    {
+      "question": "昨天有两笔「疯狂星期四」，请问张三给的是哪一笔的钱？",
+      "options": [
+        {
+          "label": "昨天 中午 12:30 · 疯狂星期四 (¥105.00，张三待付 ¥35.00)",
+          "answer": "指账单 #12（昨天中午 12:30 的疯狂星期四）"
+        },
+        {
+          "label": "昨天 晚上 19:20 · 疯狂星期四 (¥88.00，张三待付 ¥44.00)",
+          "answer": "指账单 #13（昨天晚上 19:20 的疯狂星期四）"
+        }
+      ]
+    }
+  ],
+  "commentary": "昨天吃了两顿疯狂星期四，先选一下是中午还是晚上那笔吧！"
+}
+''';
+      final result = service.decodeAiResponse(reply, members);
+      expect(result.needsConfirmation, isTrue);
+      expect(result.clarifications, hasLength(1));
+      expect(result.clarifications.single.options, hasLength(2));
+      expect(result.clarifications.single.options[0].label, contains('中午 12:30'));
+      expect(result.clarifications.single.options[1].label, contains('晚上 19:20'));
+    });
+
+    test('formats friendly relative time spans for disambiguation', () {
+      final now = DateTime(2026, 12, 13, 18, 0);
+      expect(
+        formatFriendlyTime(DateTime(2026, 12, 12, 12, 30), now),
+        '昨天 中午 12:30',
+      );
+      expect(
+        formatFriendlyTime(DateTime(2026, 12, 12, 15, 10), now),
+        '昨天 下午 15:10',
+      );
+      expect(
+        formatFriendlyTime(DateTime(2026, 12, 12, 17, 40), now),
+        '昨天 下午 17:40',
+      );
+      expect(
+        formatFriendlyTime(DateTime(2026, 12, 13, 20, 5), now),
+        '今天 晚上 20:05',
       );
     });
   });

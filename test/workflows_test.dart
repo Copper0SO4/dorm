@@ -65,6 +65,7 @@ void main() {
     await tapText(tester, '记录采购');
     fields = find.byType(TextFormField);
     await tester.enterText(fields.at(1), '9.90');
+    await tapText(tester, '全选');
     await tapText(tester, '写入总账');
     expect(repo.bills(supplyId: supply.id).single.total, 990);
     await tapText(tester, '采购账单');

@@ -6,145 +6,94 @@ import '../game/bot_api.dart';
 import '../game/bot_profile.dart';
 import 'matters.dart';
 import 'models.dart';
+import 'repository.dart';
+import 'schedule.dart';
+import 'settlement.dart';
 
-class GroupOrderItem {
-  const GroupOrderItem({
-    required this.memberId,
-    required this.memberName,
-    required this.originalCents,
-    this.itemName = '',
-  });
+class DormBillSnapshot {
+  const DormBillSnapshot({required this.bill, required this.shares});
 
-  final int memberId;
-  final String memberName;
-  final int originalCents;
-  final String itemName;
+  final Bill bill;
+  final List<Share> shares;
 }
 
-class GroupOrderShare {
-  const GroupOrderShare({
-    required this.memberId,
-    required this.memberName,
-    required this.itemName,
-    required this.originalCents,
-    required this.finalCents,
+class DormAiContext {
+  const DormAiContext({
+    this.recentBills = const [],
+    this.settlements = const [],
+    this.matters = const [],
+    this.chores = const [],
+    this.shifts = const [],
+    this.supplies = const [],
   });
 
-  final int memberId;
-  final String memberName;
-  final String itemName;
-  final int originalCents;
-  final int finalCents;
+  final List<DormBillSnapshot> recentBills;
+  final List<SettlementPair> settlements;
+  final List<Matter> matters;
+  final List<Chore> chores;
+  final List<Shift> shifts;
+  final List<Supply> supplies;
 
-  int get deltaCents => finalCents - originalCents;
-}
+  bool get isEmpty =>
+      recentBills.isEmpty &&
+      settlements.isEmpty &&
+      matters.isEmpty &&
+      chores.isEmpty &&
+      shifts.isEmpty &&
+      supplies.isEmpty;
 
-class GroupOrderBreakdown {
-  const GroupOrderBreakdown({
-    required this.shares,
-    required this.subtotalCents,
-    required this.discountCents,
-    required this.extraFeeCents,
-    required this.finalTotalCents,
-  });
-
-  final List<GroupOrderShare> shares;
-  final int subtotalCents;
-  final int discountCents;
-  final int extraFeeCents;
-  final int finalTotalCents;
-
-  int get netSavedCents => math.max(0, subtotalCents - finalTotalCents);
-
-  GroupOrderShare? get biggestSaver {
-    if (shares.isEmpty) return null;
-    GroupOrderShare best = shares.first;
-    for (final share in shares.skip(1)) {
-      if (share.deltaCents < best.deltaCents) {
-        best = share;
-      }
-    }
-    return best.deltaCents < 0 ? best : null;
-  }
-
-  BillDraft toBillDraft({
-    required String title,
-    required int payerId,
-    DateTime? createdAt,
+  static DormAiContext fromRepository(
+    DormRepository repository, {
+    DateTime? now,
+    int maxBills = 25,
   }) {
-    final personal = <int, int>{};
-    for (final share in shares) {
-      if (share.finalCents > 0) {
-        personal[share.memberId] =
-            (personal[share.memberId] ?? 0) + share.finalCents;
-      }
+    final clock = now ?? DateTime.now();
+    final startDay = DateTime.utc(clock.year, clock.month, clock.day - 7);
+    final endDay = DateTime.utc(clock.year, clock.month, clock.day + 7);
+    try {
+      repository.generateShiftsThrough(endDay);
+    } catch (_) {}
+
+    final snapshots = <DormBillSnapshot>[];
+    for (final bill in repository.bills().take(maxBills)) {
+      try {
+        final detail = repository.billDetail(bill.id);
+        snapshots.add(
+          DormBillSnapshot(bill: detail.bill, shares: detail.shares),
+        );
+      } catch (_) {}
     }
-    final participants = personal.keys.toList(growable: false);
-    return BillDraft(
-      title: title.trim().isEmpty ? '外卖拼单' : title.trim(),
-      sharedAmount: 0,
-      payerId: payerId,
-      participantIds: participants.isEmpty ? [payerId] : participants,
-      personalAmounts: personal,
-      createdAt: createdAt,
+
+    return DormAiContext(
+      recentBills: snapshots,
+      settlements: repository.openSettlements(),
+      matters: repository
+          .matters()
+          .where((m) => !m.archived)
+          .take(30)
+          .toList(growable: false),
+      chores: repository
+          .chores()
+          .where((c) => c.active)
+          .toList(growable: false),
+      shifts: repository.shifts(startDay, endDay),
+      supplies: repository.supplies().take(40).toList(growable: false),
     );
   }
 }
 
-/// Splits a group delivery order proportionally by each person's original item
-/// price using the largest-remainder method so the sum of individual shares
-/// matches [finalTotalCents] to the exact cent.
-GroupOrderBreakdown calculateGroupOrder({
-  required List<GroupOrderItem> items,
-  int discountCents = 0,
-  int extraFeeCents = 0,
-}) {
-  final valid = items.where((item) => item.originalCents > 0).toList();
-  final safeDiscount = math.max(0, discountCents);
-  final safeExtra = math.max(0, extraFeeCents);
-  final subtotal = valid.fold<int>(0, (sum, item) => sum + item.originalCents);
-  if (valid.isEmpty || subtotal <= 0) {
-    return GroupOrderBreakdown(
-      shares: const [],
-      subtotalCents: 0,
-      discountCents: safeDiscount,
-      extraFeeCents: safeExtra,
-      finalTotalCents: 0,
-    );
-  }
-  final finalTotal = math.max(0, subtotal - safeDiscount + safeExtra);
-  final exacts = [
-    for (final item in valid) (item.originalCents * finalTotal) / subtotal,
-  ];
-  final floors = [for (final value in exacts) value.floor()];
-  var remainder = finalTotal - floors.fold<int>(0, (sum, value) => sum + value);
-  final order = List<int>.generate(valid.length, (index) => index)
-    ..sort((a, b) {
-      final fracA = exacts[a] - floors[a];
-      final fracB = exacts[b] - floors[b];
-      final cmp = fracB.compareTo(fracA);
-      return cmp != 0 ? cmp : valid[b].originalCents.compareTo(valid[a].originalCents);
-    });
-  for (var i = 0; i < remainder && i < order.length; i++) {
-    floors[order[i]] += 1;
-  }
-  final shares = [
-    for (var i = 0; i < valid.length; i++)
-      GroupOrderShare(
-        memberId: valid[i].memberId,
-        memberName: valid[i].memberName,
-        itemName: valid[i].itemName,
-        originalCents: valid[i].originalCents,
-        finalCents: floors[i],
-      ),
-  ];
-  return GroupOrderBreakdown(
-    shares: shares,
-    subtotalCents: subtotal,
-    discountCents: safeDiscount,
-    extraFeeCents: safeExtra,
-    finalTotalCents: finalTotal,
-  );
+class FlashClarificationOption {
+  const FlashClarificationOption({required this.label, required this.answer});
+
+  final String label;
+  final String answer;
+}
+
+class FlashClarification {
+  const FlashClarification({required this.question, this.options = const []});
+
+  final String question;
+  final List<FlashClarificationOption> options;
 }
 
 class FlashBillDraft {
@@ -156,7 +105,6 @@ class FlashBillDraft {
     required this.participantIds,
     this.sharedCents,
     this.personalAmounts = const {},
-    this.groupBreakdown,
     this.createdAt,
     this.payerUnknown = false,
     this.participantsUnknown = false,
@@ -170,18 +118,13 @@ class FlashBillDraft {
   final List<int> participantIds;
   final int? sharedCents;
   final Map<int, int> personalAmounts;
-  final GroupOrderBreakdown? groupBreakdown;
   final DateTime? createdAt;
   final bool payerUnknown;
   final bool participantsUnknown;
   final bool selected;
 
-  bool get isGroupOrder =>
-      groupBreakdown != null && groupBreakdown!.shares.isNotEmpty;
-
   int get effectiveSharedCents {
     if (sharedCents != null) return sharedCents!;
-    if (isGroupOrder) return 0;
     final personalSum = personalAmounts.values.fold<int>(0, (a, b) => a + b);
     return math.max(0, totalCents - personalSum);
   }
@@ -206,72 +149,13 @@ class FlashBillDraft {
     participantIds: participantIds ?? this.participantIds,
     sharedCents: sharedCents ?? this.sharedCents,
     personalAmounts: personalAmounts ?? this.personalAmounts,
-    groupBreakdown: groupBreakdown,
     createdAt: createdAt ?? this.createdAt,
     payerUnknown: payerUnknown ?? this.payerUnknown,
     participantsUnknown: participantsUnknown ?? this.participantsUnknown,
     selected: selected ?? this.selected,
   );
 
-  /// Builds a unified receipt breakdown for both group orders and standard /
-  /// mixed bills so any bill can generate a shareable retro receipt PNG.
-  GroupOrderBreakdown toReceiptBreakdown(List<Member> members) {
-    if (groupBreakdown != null && groupBreakdown!.shares.isNotEmpty) {
-      return groupBreakdown!;
-    }
-    final memberMap = {for (final m in members) m.id: m.name};
-    final draft = toBillDraft();
-    final allIds = {
-      ...draft.participantIds,
-      ...draft.personalAmounts.keys,
-    }.toList()..sort();
-    final shared = draft.sharedAmount;
-    final sharedCount = draft.participantIds.length;
-    final baseShare = sharedCount > 0 ? shared ~/ sharedCount : 0;
-    var rem = sharedCount > 0 ? shared % sharedCount : 0;
-    final sharedMap = <int, int>{};
-    for (final id in draft.participantIds) {
-      sharedMap[id] = baseShare + (rem-- > 0 ? 1 : 0);
-    }
-    final shares = <GroupOrderShare>[];
-    for (final id in allIds) {
-      final s = sharedMap[id] ?? 0;
-      final p = draft.personalAmounts[id] ?? 0;
-      final sum = s + p;
-      if (sum <= 0) continue;
-      final label = p > 0 && s > 0
-          ? '含专属 ¥${(p / 100).toStringAsFixed(2)}'
-          : p > 0
-          ? '个人专属'
-          : '公共平摊';
-      shares.add(
-        GroupOrderShare(
-          memberId: id,
-          memberName: memberMap[id] ?? '成员',
-          itemName: label,
-          originalCents: sum,
-          finalCents: sum,
-        ),
-      );
-    }
-    final total = shares.fold<int>(0, (acc, item) => acc + item.finalCents);
-    return GroupOrderBreakdown(
-      shares: shares,
-      subtotalCents: total,
-      discountCents: 0,
-      extraFeeCents: 0,
-      finalTotalCents: total,
-    );
-  }
-
   BillDraft toBillDraft() {
-    if (groupBreakdown != null && groupBreakdown!.shares.isNotEmpty) {
-      return groupBreakdown!.toBillDraft(
-        title: title,
-        payerId: payerId,
-        createdAt: createdAt,
-      );
-    }
     final shared = effectiveSharedCents;
     final allParticipants = {
       ...participantIds,
@@ -286,6 +170,100 @@ class FlashBillDraft {
       createdAt: createdAt,
     );
   }
+}
+
+class FlashBillPaymentDraft {
+  const FlashBillPaymentDraft({
+    required this.billId,
+    required this.billTitle,
+    required this.billTimeLabel,
+    required this.memberId,
+    required this.memberName,
+    required this.payerName,
+    required this.amountCents,
+    required this.remainingCents,
+    this.selected = true,
+  });
+
+  final int billId;
+  final String billTitle;
+  final String billTimeLabel;
+  final int memberId;
+  final String memberName;
+  final String payerName;
+  final int amountCents;
+  final int remainingCents;
+  final bool selected;
+
+  FlashBillPaymentDraft copyWith({int? amountCents, bool? selected}) =>
+      FlashBillPaymentDraft(
+        billId: billId,
+        billTitle: billTitle,
+        billTimeLabel: billTimeLabel,
+        memberId: memberId,
+        memberName: memberName,
+        payerName: payerName,
+        amountCents: amountCents ?? this.amountCents,
+        remainingCents: remainingCents,
+        selected: selected ?? this.selected,
+      );
+}
+
+class FlashSettlementDraft {
+  const FlashSettlementDraft({
+    required this.debtorId,
+    required this.debtorName,
+    required this.payerId,
+    required this.payerName,
+    required this.amountCents,
+    required this.totalOwedCents,
+    required this.expectedByBill,
+    this.selected = true,
+  });
+
+  final int debtorId;
+  final String debtorName;
+  final int payerId;
+  final String payerName;
+  final int amountCents;
+  final int totalOwedCents;
+  final Map<int, int> expectedByBill;
+  final bool selected;
+
+  FlashSettlementDraft copyWith({bool? selected}) => FlashSettlementDraft(
+    debtorId: debtorId,
+    debtorName: debtorName,
+    payerId: payerId,
+    payerName: payerName,
+    amountCents: amountCents,
+    totalOwedCents: totalOwedCents,
+    expectedByBill: expectedByBill,
+    selected: selected ?? this.selected,
+  );
+}
+
+class FlashBillDeleteDraft {
+  const FlashBillDeleteDraft({
+    required this.billId,
+    required this.billTitle,
+    required this.billTimeLabel,
+    required this.totalCents,
+    this.selected = true,
+  });
+
+  final int billId;
+  final String billTitle;
+  final String billTimeLabel;
+  final int totalCents;
+  final bool selected;
+
+  FlashBillDeleteDraft copyWith({bool? selected}) => FlashBillDeleteDraft(
+    billId: billId,
+    billTitle: billTitle,
+    billTimeLabel: billTimeLabel,
+    totalCents: totalCents,
+    selected: selected ?? this.selected,
+  );
 }
 
 class FlashMatterDraft {
@@ -326,28 +304,194 @@ class FlashMatterDraft {
   );
 }
 
+class FlashMatterUpdateDraft {
+  const FlashMatterUpdateDraft({
+    required this.matterId,
+    required this.matterTitle,
+    required this.currentStatus,
+    this.targetStatus,
+    this.archive = false,
+    this.selected = true,
+  });
+
+  final int matterId;
+  final String matterTitle;
+  final MatterStatus currentStatus;
+  final MatterStatus? targetStatus;
+  final bool archive;
+  final bool selected;
+
+  FlashMatterUpdateDraft copyWith({bool? selected}) => FlashMatterUpdateDraft(
+    matterId: matterId,
+    matterTitle: matterTitle,
+    currentStatus: currentStatus,
+    targetStatus: targetStatus,
+    archive: archive,
+    selected: selected ?? this.selected,
+  );
+}
+
+enum FlashChoreActionType {
+  completeShift,
+  reassignShift,
+  swapShifts,
+  addChore,
+  renameChore,
+  archiveChore,
+}
+
+class FlashChoreActionDraft {
+  const FlashChoreActionDraft({
+    required this.type,
+    this.shiftId,
+    this.secondShiftId,
+    this.choreId,
+    required this.title,
+    this.newTitle,
+    this.day,
+    this.secondDay,
+    this.memberName,
+    this.toMemberId,
+    this.toMemberName,
+    this.cadence,
+    this.startDate,
+    this.selected = true,
+  });
+
+  final FlashChoreActionType type;
+  final int? shiftId;
+  final int? secondShiftId;
+  final int? choreId;
+  final String title;
+  final String? newTitle;
+  final String? day;
+  final String? secondDay;
+  final String? memberName;
+  final int? toMemberId;
+  final String? toMemberName;
+  final Cadence? cadence;
+  final DateTime? startDate;
+  final bool selected;
+
+  FlashChoreActionDraft copyWith({bool? selected}) => FlashChoreActionDraft(
+    type: type,
+    shiftId: shiftId,
+    secondShiftId: secondShiftId,
+    choreId: choreId,
+    title: title,
+    newTitle: newTitle,
+    day: day,
+    secondDay: secondDay,
+    memberName: memberName,
+    toMemberId: toMemberId,
+    toMemberName: toMemberName,
+    cadence: cadence,
+    startDate: startDate,
+    selected: selected ?? this.selected,
+  );
+}
+
+enum FlashSupplyActionType {
+  addSupply,
+  updateSupply,
+  markOrdered,
+  receiveSupply,
+  deleteSupply,
+}
+
+class FlashSupplyActionDraft {
+  const FlashSupplyActionDraft({
+    required this.type,
+    this.supplyId,
+    required this.name,
+    this.category = '日用品',
+    this.quantity = 1,
+    this.location = '',
+    this.note = '',
+    this.status = PurchaseStatus.stocked,
+    this.receiveUnits = 1,
+    this.selected = true,
+  });
+
+  final FlashSupplyActionType type;
+  final int? supplyId;
+  final String name;
+  final String category;
+  final int quantity;
+  final String location;
+  final String note;
+  final PurchaseStatus status;
+  final int receiveUnits;
+  final bool selected;
+
+  FlashSupplyActionDraft copyWith({bool? selected}) => FlashSupplyActionDraft(
+    type: type,
+    supplyId: supplyId,
+    name: name,
+    category: category,
+    quantity: quantity,
+    location: location,
+    note: note,
+    status: status,
+    receiveUnits: receiveUnits,
+    selected: selected ?? this.selected,
+  );
+
+  SupplyDraft toSupplyDraft() => (
+    name: name,
+    category: category,
+    quantity: quantity,
+    location: location,
+    note: note,
+    status: status,
+  );
+}
+
 class FlashNoteResult {
   const FlashNoteResult({
     required this.bills,
     required this.matters,
+    this.billPayments = const [],
+    this.settlements = const [],
+    this.billDeletes = const [],
+    this.matterUpdates = const [],
+    this.choreActions = const [],
+    this.supplyActions = const [],
     required this.commentary,
-    required this.usedAi,
     this.followUpQuestions = const [],
+    this.clarifications = const [],
     this.unknownMembers = const [],
   });
 
   final List<FlashBillDraft> bills;
   final List<FlashMatterDraft> matters;
+  final List<FlashBillPaymentDraft> billPayments;
+  final List<FlashSettlementDraft> settlements;
+  final List<FlashBillDeleteDraft> billDeletes;
+  final List<FlashMatterUpdateDraft> matterUpdates;
+  final List<FlashChoreActionDraft> choreActions;
+  final List<FlashSupplyActionDraft> supplyActions;
   final String commentary;
-  final bool usedAi;
   final List<String> followUpQuestions;
+  final List<FlashClarification> clarifications;
   final List<String> unknownMembers;
 
-  bool get isEmpty =>
-      bills.isEmpty &&
-      matters.isEmpty &&
-      followUpQuestions.isEmpty &&
-      unknownMembers.isEmpty;
+  bool get hasActions =>
+      bills.isNotEmpty ||
+      billPayments.isNotEmpty ||
+      settlements.isNotEmpty ||
+      billDeletes.isNotEmpty ||
+      matters.isNotEmpty ||
+      matterUpdates.isNotEmpty ||
+      choreActions.isNotEmpty ||
+      supplyActions.isNotEmpty;
+
+  bool get needsConfirmation =>
+      followUpQuestions.isNotEmpty ||
+      clarifications.isNotEmpty ||
+      unknownMembers.isNotEmpty;
+
+  bool get isEmpty => !hasActions && !needsConfirmation;
 }
 
 class AiFlashNoteService {
@@ -359,6 +503,7 @@ class AiFlashNoteService {
     required BotProfile profile,
     required String input,
     required List<Member> members,
+    DormAiContext? context,
     Uint8List? imageBytes,
     String imageMimeType = 'image/png',
     List<String> previousQuestions = const [],
@@ -368,15 +513,14 @@ class AiFlashNoteService {
     final trimmed = input.trim();
     final hasImage = imageBytes != null && imageBytes.isNotEmpty;
     if (trimmed.isEmpty && !hasImage) {
-      throw const BotHttpException('请先输入文字或上传图片');
+      throw const BotHttpException('请先输入文字或粘贴截图');
     }
     final activeMembers = members.where((m) => m.active).toList();
     if (activeMembers.isEmpty) {
       throw const BotHttpException('请先在寝室成员中添加至少一位室友');
     }
     final clock = now ?? DateTime.now();
-    final today =
-        '${clock.year}-${clock.month.toString().padLeft(2, '0')}-${clock.day.toString().padLeft(2, '0')}';
+    final todayStr = _formatDate(clock);
     final nowTime =
         '${clock.hour.toString().padLeft(2, '0')}:${clock.minute.toString().padLeft(2, '0')}';
     final memberNames = activeMembers
@@ -388,70 +532,97 @@ class AiFlashNoteService {
         .join('、');
 
     const system = '''
-你是 Dorm 寝室协作助手的「AI 闪记」解析引擎。
-根据用户输入的口语、微信群聊天记录或订单/聊天截图，提取出结构化的寝室账单（含外卖拼单满减）与待办事务。
-严格只输出一个 JSON 对象，不要输出 Markdown 代码块以外的解释：
+你是 Dorm 寝室协作助手的 AI 指令解析引擎。
+根据用户输入（文字、聊天记录或截图）和当前寝室上下文，输出结构化操作 JSON。
+严格只输出一个 JSON 对象，不要输出多余解释：
 {
   "bills": [
     {
-      "title": "简短账单标题，如 疯狂星期四 / 奶茶拼单 / 桶装水",
-      "payer": "付款人姓名（尽量匹配室友名单；若输入未明确谁付钱，填空字符串）",
+      "title": "简短账单标题",
+      "payer": "付款人姓名（未明确填空字符串）",
       "amount_yuan": 105.0,
-      "bill_time": "YYYY-MM-DD HH:mm（若输入提到昨天/前天/上周五/具体时间则换算填写；未提时间填空字符串）",
-      "participants": ["明确参与平摊的室友姓名数组；仅当输入明确点名了参与人，或明确说了“大家/全员/宿舍/一起平摊/AA”时填写；如果输入完全没有提到谁参加，必须留空数组 []，切勿自作主张默认全员参加"],
-      "personal_items": [
-        {"member": "单独消费的室友姓名", "amount_yuan": 3.0}
-      ],
-      "group_order": {
-        "discount_yuan": 0.0,
-        "extra_fee_yuan": 0.0,
-        "items": [
-          {"member": "室友姓名", "item": "菜品名", "original_yuan": 22.0}
-        ]
-      }
+      "bill_time": "YYYY-MM-DD HH:mm（提到相对或具体时间时填写，否则空字符串）",
+      "participants": ["明确参与平摊的室友姓名；未提及谁参加必须留空 []"],
+      "personal_items": [{"member": "单独消费的室友姓名", "amount_yuan": 3.0}]
     }
   ],
+  "bill_payments": [{"bill_id": 12, "member": "欠款室友", "amount_yuan": 0}],
+  "settlements": [{"debtor": "还钱室友", "payer": "收钱室友", "amount_yuan": 0}],
+  "bill_deletes": [12],
   "matters": [
+    {"title": "新待办标题", "owner": "", "due_date": "YYYY-MM-DD", "urgent": false, "note": ""}
+  ],
+  "matter_updates": [
+    {"matter_id": 5, "status": "open | doing | done | 空字符串", "archive": false}
+  ],
+  "chore_actions": [
     {
-      "title": "待办或值日提醒标题",
-      "owner": "负责人姓名（未提及填空字符串）",
-      "due_date": "YYYY-MM-DD（未提及填空字符串）",
-      "urgent": false,
-      "note": "补充备注（可选）"
+      "action": "complete_shift | reassign_shift | swap_shifts | add_chore | rename_chore | archive_chore",
+      "shift_id": 8,
+      "second_shift_id": 9,
+      "chore_id": 2,
+      "to_member": "改派目标室友",
+      "title": "新卫生任务名或新标题",
+      "cadence": "daily | weekly",
+      "start_date": "YYYY-MM-DD"
     }
   ],
-  "unknown_members": ["输入中出现、但在活跃成员名单里找不到对应室友的陌生人名列表；全部匹配时返回 []"],
-  "questions": ["仅当缺少关键信息（如陌生人名需确认对应哪位室友、未说明付款人、未说明哪些室友参与平摊、或金额缺失/矛盾）时提出 1~2 个简短反问；信息已足够时返回 []"],
-  "commentary": "一句轻松幽默、带寝室烟火气的简短播报或吐槽（不超过 45 字）"
+  "supply_actions": [
+    {
+      "action": "add_supply | update_supply | mark_ordered | receive_supply | delete_supply",
+      "supply_id": 3,
+      "name": "物资名",
+      "category": "分类（如 日用品/清洁/饮水）",
+      "quantity": 1,
+      "location": "存放位置",
+      "note": "备注",
+      "status": "stocked | needed | ordered",
+      "units": 1
+    }
+  ],
+  "unknown_members": ["活跃成员名单里找不到的陌生人名或未明确指代的「我」"],
+  "clarifications": [
+    {
+      "question": "存在多条相似候选记录时的追问",
+      "options": [{"label": "带区分时间/金额的选项", "answer": "明确指代（含 ID）"}]
+    }
+  ],
+  "questions": ["其他缺失关键信息的简短反问"],
+  "commentary": "一句简洁自然的播报（不超过 40 字）"
 }
 规则：
-1. 若输入是普通均摊账单，group_order 设为 null；若其中包含“某人单独消费 X 元 / X块是我的可乐（其余部分由大家平摊）”，请把总金额填在 amount_yuan，并把个人专属金额填入 personal_items（程序会自动将 amount_yuan 减去个人专属部分作为公共平摊金额）。如果输入里出现“我 / 我的 / 本人”等第一人称且未明确说明对应哪位室友，切勿自行猜测，请把"我"加入 unknown_members，并在 questions 中反问“请问其中的「我」对应哪位室友？”，同时切勿忽略这笔个人专属费用。
-2. 若输入未提及某人的私有账单或分摊比例，默认就是参与人平摊，无需在 questions 里反问平摊方式。但如果输入既没有点名参与人、也没有说“大家/全员/宿舍/都参加”，请务必将 participants 留空 []，并在 questions 里反问“请问这笔账有哪些室友参与平摊？”。
-3. 缺少「谁是付款人」、「哪些人参与平摊」或「具体金额」等关键信息时，仍尽量先给出草稿（payer 留空、participants 留空），并在 questions 中用自然中文反问确认。
-4. 若输入提到相对时间（如“昨天晚上”“前天”“上周五”），请基于今天日期准确换算为 YYYY-MM-DD HH:mm 填入 bill_time。
-5. 若输入明显包含多人点不同价格菜品+满减/配送费，请填充 group_order.items（按每人原价），程序会精确按比例摊平。
-6. 【人名与别名匹配（非常重要）】：用户输入可能来自语音输入、截图 OCR 或寝室日常称呼（别名/昵称、同音字、谐音错别字、姓氏简称如“老王”“小李”）。请务必优先对照「当前寝室活跃成员」及其括号中的「别名」，将匹配到的称呼统一输出为成员的标准姓名（不要输出别名或错别字）。
-7. 金额单位均为元（数字）。只提取明确出现的信息，不要编造不存在的账单。
+1. 【账单与结算】：
+   - 指定某笔账单已付款 -> bill_payments（amount_yuan 填 0 表示全额结清该人待付）。
+   - 跨账单结清两人全部或部分欠款（如“张三把欠李四的钱都还了”） -> settlements（匹配「待结算汇总」，amount_yuan 填 0 表示全部结清）。
+   - 删除账单 -> bill_deletes（支持批量）。
+   - 新建账单时，含个人专属费用的总金额填 amount_yuan、专属填 personal_items；未提参与人必须留空 participants=[] 并反问；出现未指明的“我/我的”加入 unknown_members 并反问。
+2. 【多候选歧义消解】：匹配到 2 条及以上相似记录（如同日两笔同名账单、多个排班/待办/物资）时，不要猜测或全选，输出 clarifications 及全部候选 options。时间区分粒度：不同天标日期；同天不同时段标「中午 12:30 / 晚上 19:20」；同时段内精确到「15:10 / 17:40」。
+3. 【卫生、待办与物资】：
+   - 卫生排班：打卡用 complete_shift，改派用 reassign_shift，两人互换用 swap_shifts，新增用 add_chore，改名用 rename_chore，删除/停用用 archive_chore（“删掉所有卫生排班”输出全部活跃 chore_id）。
+   - 待办：改状态用 matter_updates.status，删除/清空用 archive: true（支持批量）。
+   - 物资：新增用 add_supply，改库存/位置/状态用 update_supply（如没了/缺货 -> status:"needed", quantity:0），已下单用 mark_ordered，补货到货用 receive_supply（填 units），删除用 delete_supply。
+4. 【成员与别名】：对照「当前寝室活跃成员」及别名，统一输出标准姓名；切勿编造不存在的记录 ID。
 ''';
 
+    final contextBlock = _formatContext(context, clock);
     final followUpBlock =
         followUpAnswer != null && followUpAnswer.trim().isNotEmpty
         ? '''
 
-你上一轮向用户提出的确认问题：
+上一轮确认问题：
 ${previousQuestions.join('\n')}
-用户最新补充回答：
+用户最新回答：
 ${followUpAnswer.trim()}
-请结合用户补充回答，重新输出完整的最终 JSON，并将已解决的问题从 questions 中移除。
+请结合回答重新输出完整 JSON，并移除已解决的 questions 与 clarifications。
 '''
         : '';
 
     final user =
         '''
-今天日期与当前时间：$today $nowTime
-当前寝室活跃成员：$memberNames
-用户输入内容：
-${trimmed.isEmpty ? '（请直接识别附带图片中的订单或聊天账单信息）' : trimmed}$followUpBlock
+当前时间：$todayStr $nowTime
+当前寝室活跃成员：$memberNames$contextBlock
+用户输入：
+${trimmed.isEmpty ? '（请直接识别附带图片中的信息）' : trimmed}$followUpBlock
 ''';
 
     final effort = profile.provider == BotProvider.gemini
@@ -471,12 +642,13 @@ ${trimmed.isEmpty ? '（请直接识别附带图片中的订单或聊天账单�
       timeout: const Duration(seconds: 45),
       effort: effort,
     );
-    return decodeAiResponse(raw, activeMembers, now: clock);
+    return decodeAiResponse(raw, activeMembers, context: context, now: clock);
   }
 
   FlashNoteResult decodeAiResponse(
     String rawText,
     List<Member> members, {
+    DormAiContext? context,
     DateTime? now,
   }) {
     final cleaned = rawText
@@ -488,144 +660,421 @@ ${trimmed.isEmpty ? '（请直接识别附带图片中的订单或聊天账单�
     final decoded = _parseJsonObject(cleaned);
     final activeMembers = members.where((m) => m.active).toList();
     final fallbackMember = activeMembers.first;
+    final clock = now ?? DateTime.now();
 
+    final billMap = {
+      for (final snap in context?.recentBills ?? const <DormBillSnapshot>[])
+        snap.bill.id: snap,
+    };
+    final matterMap = {
+      for (final m in context?.matters ?? const <Matter>[]) m.id: m,
+    };
+    final choreMap = {
+      for (final c in context?.chores ?? const <Chore>[]) c.id: c,
+    };
+    final shiftMap = {
+      for (final s in context?.shifts ?? const <Shift>[]) s.id: s,
+    };
+    final supplyMap = {
+      for (final s in context?.supplies ?? const <Supply>[]) s.id: s,
+    };
+
+    // 1. New bills
     final bills = <FlashBillDraft>[];
     final rawBills = decoded['bills'];
     if (rawBills is List) {
       for (final entry in rawBills.whereType<Map>()) {
         final title = _readString(entry['title']);
         if (title.isEmpty) continue;
-        final rawPayerName = _readString(entry['payer']);
-        final matchedPayer = _matchMember(rawPayerName, activeMembers);
+        final cents = _yuanToCents(entry['amount_yuan']);
+        if (cents <= 0) continue;
+        final matchedPayer = _matchMember(
+          _readString(entry['payer']),
+          activeMembers,
+        );
         final payer = matchedPayer ?? fallbackMember;
-        final payerUnknown = matchedPayer == null;
         final billTime = _parseDateTime(_readString(entry['bill_time']));
-        final rawGroup = entry['group_order'];
-        GroupOrderBreakdown? breakdown;
-        if (rawGroup is Map && rawGroup['items'] is List) {
-          final orderItems = <GroupOrderItem>[];
-          final usedIds = <int>{};
-          for (final item in (rawGroup['items'] as List).whereType<Map>()) {
-            final origCents = _yuanToCents(item['original_yuan']);
-            if (origCents <= 0) continue;
-            final matched =
-                _matchMember(_readString(item['member']), activeMembers) ??
-                activeMembers.firstWhere(
-                  (m) => !usedIds.contains(m.id),
-                  orElse: () => fallbackMember,
-                );
-            usedIds.add(matched.id);
-            orderItems.add(
-              GroupOrderItem(
-                memberId: matched.id,
-                memberName: matched.name,
-                itemName: _readString(item['item']),
-                originalCents: origCents,
-              ),
-            );
-          }
-          if (orderItems.isNotEmpty) {
-            breakdown = calculateGroupOrder(
-              items: orderItems,
-              discountCents: _yuanToCents(rawGroup['discount_yuan']),
-              extraFeeCents: _yuanToCents(rawGroup['extra_fee_yuan']),
-            );
-          }
-        }
 
-        if (breakdown != null && breakdown.finalTotalCents > 0) {
-          final personal = <int, int>{};
-          for (final share in breakdown.shares) {
-            personal[share.memberId] =
-                (personal[share.memberId] ?? 0) + share.finalCents;
+        final participantIds = <int>{};
+        if (entry['participants'] is List) {
+          for (final name in entry['participants'] as List) {
+            final matched = _matchMember(_readString(name), activeMembers);
+            if (matched != null) participantIds.add(matched.id);
           }
-          bills.add(
-            FlashBillDraft(
-              title: title,
-              payerId: payer.id,
-              payerName: payer.name,
-              totalCents: breakdown.finalTotalCents,
-              participantIds: personal.keys.toList(),
-              personalAmounts: personal,
-              groupBreakdown: breakdown,
-              createdAt: billTime,
-              payerUnknown: payerUnknown,
-            ),
-          );
-        } else {
-          final cents = _yuanToCents(entry['amount_yuan']);
-          if (cents <= 0) continue;
-          final rawParticipants = entry['participants'];
-          final participantIds = <int>{};
-          if (rawParticipants is List) {
-            for (final name in rawParticipants) {
-              final matched = _matchMember(_readString(name), activeMembers);
-              if (matched != null) participantIds.add(matched.id);
-            }
-          }
-          final personal = <int, int>{};
-          final rawPersonal = entry['personal_items'];
-          if (rawPersonal is List) {
-            for (final item in rawPersonal.whereType<Map>()) {
-              final pCents = _yuanToCents(item['amount_yuan']);
-              if (pCents <= 0) continue;
-              final matched = _matchMember(
-                _readString(item['member']),
-                activeMembers,
-              );
-              if (matched != null) {
-                personal[matched.id] = (personal[matched.id] ?? 0) + pCents;
-              }
-            }
-          }
-          final personalSum = personal.values.fold<int>(0, (a, b) => a + b);
-          final sharedCents = math.max(0, cents - personalSum);
-          final totalCents = sharedCents + personalSum;
-          final participantsUnknown =
-              sharedCents > 0 && participantIds.isEmpty;
-          bills.add(
-            FlashBillDraft(
-              title: title,
-              payerId: payer.id,
-              payerName: payer.name,
-              totalCents: totalCents,
-              sharedCents: sharedCents,
-              participantIds: participantIds.toList(),
-              personalAmounts: personal,
-              createdAt: billTime,
-              payerUnknown: payerUnknown,
-              participantsUnknown: participantsUnknown,
-            ),
-          );
         }
+        final personal = <int, int>{};
+        if (entry['personal_items'] is List) {
+          for (final item in (entry['personal_items'] as List).whereType<Map>()) {
+            final pCents = _yuanToCents(item['amount_yuan']);
+            if (pCents <= 0) continue;
+            final matched = _matchMember(
+              _readString(item['member']),
+              activeMembers,
+            );
+            if (matched != null) {
+              personal[matched.id] = (personal[matched.id] ?? 0) + pCents;
+            }
+          }
+        }
+        final personalSum = personal.values.fold<int>(0, (a, b) => a + b);
+        final sharedCents = math.max(0, cents - personalSum);
+        bills.add(
+          FlashBillDraft(
+            title: title,
+            payerId: payer.id,
+            payerName: payer.name,
+            totalCents: sharedCents + personalSum,
+            sharedCents: sharedCents,
+            participantIds: participantIds.toList(),
+            personalAmounts: personal,
+            createdAt: billTime,
+            payerUnknown: matchedPayer == null,
+            participantsUnknown: sharedCents > 0 && participantIds.isEmpty,
+          ),
+        );
       }
     }
 
+    // 2. Bill payments
+    final billPayments = <FlashBillPaymentDraft>[];
+    if (decoded['bill_payments'] is List) {
+      for (final entry in (decoded['bill_payments'] as List).whereType<Map>()) {
+        final billId = _readInt(entry['bill_id']);
+        final snap = billId == null ? null : billMap[billId];
+        final member = _matchMember(
+          _readString(entry['member']),
+          activeMembers,
+        );
+        if (snap == null || member == null) continue;
+        final share = snap.shares
+            .where((s) => s.memberId == member.id)
+            .firstOrNull;
+        final remaining = share == null
+            ? 0
+            : math.max(0, share.amount - share.paid);
+        if (remaining <= 0) continue;
+        var amount = _yuanToCents(entry['amount_yuan']);
+        if (amount <= 0 || amount > remaining) amount = remaining;
+        final dt = DateTime.tryParse(snap.bill.createdAt)?.toLocal();
+        billPayments.add(
+          FlashBillPaymentDraft(
+            billId: snap.bill.id,
+            billTitle: snap.bill.title,
+            billTimeLabel: dt == null
+                ? snap.bill.createdAt
+                : formatFriendlyTime(dt, clock),
+            memberId: member.id,
+            memberName: member.name,
+            payerName: snap.bill.payer,
+            amountCents: amount,
+            remainingCents: remaining,
+          ),
+        );
+      }
+    }
+
+    // 3. Cross-bill settlements
+    final settlements = <FlashSettlementDraft>[];
+    if (decoded['settlements'] is List) {
+      final openPairs = context?.settlements ?? const <SettlementPair>[];
+      for (final entry in (decoded['settlements'] as List).whereType<Map>()) {
+        final debtor = _matchMember(
+          _readString(entry['debtor']),
+          activeMembers,
+        );
+        final payer = _matchMember(_readString(entry['payer']), activeMembers);
+        if (debtor == null || payer == null || debtor.id == payer.id) continue;
+        final pair = openPairs
+            .where((p) => p.debtorId == debtor.id && p.payerId == payer.id)
+            .firstOrNull;
+        if (pair == null) continue;
+        final pairTotal = pair.charges.fold<int>(0, (s, c) => s + c.amount);
+        if (pairTotal <= 0) continue;
+        var amount = _yuanToCents(entry['amount_yuan']);
+        if (amount <= 0 || amount > pairTotal) amount = pairTotal;
+        settlements.add(
+          FlashSettlementDraft(
+            debtorId: pair.debtorId,
+            debtorName: pair.debtor,
+            payerId: pair.payerId,
+            payerName: pair.payer,
+            amountCents: amount,
+            totalOwedCents: pairTotal,
+            expectedByBill: {
+              for (final item in pair.charges) item.billId: item.amount,
+            },
+          ),
+        );
+      }
+    }
+
+    // 4. Bill deletes
+    final billDeletes = <FlashBillDeleteDraft>[];
+    final seenDeleteIds = <int>{};
+    if (decoded['bill_deletes'] is List) {
+      for (final item in decoded['bill_deletes'] as List) {
+        final billId = item is Map ? _readInt(item['bill_id']) : _readInt(item);
+        if (billId == null || !seenDeleteIds.add(billId)) continue;
+        final snap = billMap[billId];
+        if (snap == null) continue;
+        final dt = DateTime.tryParse(snap.bill.createdAt)?.toLocal();
+        billDeletes.add(
+          FlashBillDeleteDraft(
+            billId: snap.bill.id,
+            billTitle: snap.bill.title,
+            billTimeLabel: dt == null
+                ? snap.bill.createdAt
+                : formatFriendlyTime(dt, clock),
+            totalCents: snap.bill.total,
+          ),
+        );
+      }
+    }
+
+    // 5. New matters
     final matters = <FlashMatterDraft>[];
-    final rawMatters = decoded['matters'];
-    if (rawMatters is List) {
-      for (final entry in rawMatters.whereType<Map>()) {
+    if (decoded['matters'] is List) {
+      for (final entry in (decoded['matters'] as List).whereType<Map>()) {
         final title = _readString(entry['title']);
         if (title.isEmpty) continue;
         final owner = _matchMember(_readString(entry['owner']), activeMembers);
-        final due = _parseDate(_readString(entry['due_date']));
         matters.add(
           FlashMatterDraft(
             title: title,
             note: _readString(entry['note']),
             ownerId: owner?.id,
             ownerName: owner?.name,
-            due: due,
+            due: _parseDate(_readString(entry['due_date'])),
             urgent: entry['urgent'] == true,
           ),
         );
       }
     }
 
+    // 6. Matter updates
+    final matterUpdates = <FlashMatterUpdateDraft>[];
+    if (decoded['matter_updates'] is List) {
+      for (final entry in (decoded['matter_updates'] as List).whereType<Map>()) {
+        final matterId = _readInt(entry['matter_id']);
+        final existing = matterId == null ? null : matterMap[matterId];
+        if (existing == null) continue;
+        final targetStatus = switch (_readString(entry['status']).toLowerCase()) {
+          'open' => MatterStatus.open,
+          'doing' => MatterStatus.doing,
+          'done' => MatterStatus.done,
+          _ => null,
+        };
+        final archive = entry['archive'] == true;
+        if (targetStatus == null && !archive) continue;
+        matterUpdates.add(
+          FlashMatterUpdateDraft(
+            matterId: existing.id,
+            matterTitle: existing.title,
+            currentStatus: existing.status,
+            targetStatus: targetStatus,
+            archive: archive,
+          ),
+        );
+      }
+    }
+
+    // 7. Chore / shift actions
+    final choreActions = <FlashChoreActionDraft>[];
+    if (decoded['chore_actions'] is List) {
+      for (final entry in (decoded['chore_actions'] as List).whereType<Map>()) {
+        final action = _readString(entry['action']).toLowerCase();
+        switch (action) {
+          case 'complete_shift':
+            final shift = shiftMap[_readInt(entry['shift_id'])];
+            if (shift != null && shift.completedAt == null) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.completeShift,
+                  shiftId: shift.id,
+                  title: shift.title,
+                  day: shift.day,
+                  memberName: shift.member,
+                ),
+              );
+            }
+          case 'reassign_shift':
+            final shift = shiftMap[_readInt(entry['shift_id'])];
+            final target = _matchMember(
+              _readString(entry['to_member']),
+              activeMembers,
+            );
+            if (shift != null && target != null) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.reassignShift,
+                  shiftId: shift.id,
+                  title: shift.title,
+                  day: shift.day,
+                  memberName: shift.member,
+                  toMemberId: target.id,
+                  toMemberName: target.name,
+                ),
+              );
+            }
+          case 'swap_shifts':
+            final first = shiftMap[_readInt(entry['shift_id'])];
+            final second = shiftMap[_readInt(entry['second_shift_id'])];
+            if (first != null && second != null && first.id != second.id) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.swapShifts,
+                  shiftId: first.id,
+                  secondShiftId: second.id,
+                  title: first.title,
+                  day: first.day,
+                  secondDay: second.day,
+                  memberName: first.member,
+                  toMemberName: second.member,
+                ),
+              );
+            }
+          case 'add_chore':
+            final title = _readString(entry['title']);
+            if (title.isNotEmpty) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.addChore,
+                  title: title,
+                  cadence: _readString(entry['cadence']).toLowerCase() == 'daily'
+                      ? Cadence.daily
+                      : Cadence.weekly,
+                  startDate: _parseDate(_readString(entry['start_date'])),
+                ),
+              );
+            }
+          case 'rename_chore':
+            final chore = choreMap[_readInt(entry['chore_id'])];
+            final newTitle = _readString(entry['title']);
+            if (chore != null && newTitle.isNotEmpty) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.renameChore,
+                  choreId: chore.id,
+                  title: chore.title,
+                  newTitle: newTitle,
+                ),
+              );
+            }
+          case 'archive_chore':
+            final chore = choreMap[_readInt(entry['chore_id'])];
+            if (chore != null &&
+                chore.active &&
+                !choreActions.any(
+                  (a) =>
+                      a.type == FlashChoreActionType.archiveChore &&
+                      a.choreId == chore.id,
+                )) {
+              choreActions.add(
+                FlashChoreActionDraft(
+                  type: FlashChoreActionType.archiveChore,
+                  choreId: chore.id,
+                  title: chore.title,
+                  cadence: chore.cadence,
+                ),
+              );
+            }
+        }
+      }
+    }
+
+    // 8. Supply actions
+    final supplyActions = <FlashSupplyActionDraft>[];
+    if (decoded['supply_actions'] is List) {
+      for (final entry in (decoded['supply_actions'] as List).whereType<Map>()) {
+        final action = _readString(entry['action']).toLowerCase();
+        switch (action) {
+          case 'add_supply':
+            final name = _readString(entry['name']);
+            if (name.isEmpty) continue;
+            final category = _readString(entry['category']);
+            supplyActions.add(
+              FlashSupplyActionDraft(
+                type: FlashSupplyActionType.addSupply,
+                name: name,
+                category: category.isEmpty ? '日用品' : category,
+                quantity: math.max(0, _readInt(entry['quantity']) ?? 1),
+                location: _readString(entry['location']),
+                note: _readString(entry['note']),
+                status: _parseSupplyStatus(entry['status']) ?? PurchaseStatus.stocked,
+              ),
+            );
+          case 'update_supply':
+            final existing = supplyMap[_readInt(entry['supply_id'])];
+            if (existing == null) continue;
+            final name = _readString(entry['name']);
+            final category = _readString(entry['category']);
+            final location = _readString(entry['location']);
+            final note = _readString(entry['note']);
+            supplyActions.add(
+              FlashSupplyActionDraft(
+                type: FlashSupplyActionType.updateSupply,
+                supplyId: existing.id,
+                name: name.isEmpty ? existing.name : name,
+                category: category.isEmpty ? existing.category : category,
+                quantity: math.max(
+                  0,
+                  _readInt(entry['quantity']) ?? existing.quantity,
+                ),
+                location: location.isEmpty ? existing.location : location,
+                note: note.isEmpty ? existing.note : note,
+                status: _parseSupplyStatus(entry['status']) ?? existing.status,
+              ),
+            );
+          case 'mark_ordered':
+            final existing = supplyMap[_readInt(entry['supply_id'])];
+            if (existing != null) {
+              supplyActions.add(
+                FlashSupplyActionDraft(
+                  type: FlashSupplyActionType.markOrdered,
+                  supplyId: existing.id,
+                  name: existing.name,
+                ),
+              );
+            }
+          case 'receive_supply':
+            final existing = supplyMap[_readInt(entry['supply_id'])];
+            if (existing != null) {
+              supplyActions.add(
+                FlashSupplyActionDraft(
+                  type: FlashSupplyActionType.receiveSupply,
+                  supplyId: existing.id,
+                  name: existing.name,
+                  receiveUnits: math.max(
+                    1,
+                    _readInt(entry['units']) ?? _readInt(entry['quantity']) ?? 1,
+                  ),
+                ),
+              );
+            }
+          case 'delete_supply':
+            final existing = supplyMap[_readInt(entry['supply_id'])];
+            if (existing != null &&
+                !supplyActions.any(
+                  (a) =>
+                      a.type == FlashSupplyActionType.deleteSupply &&
+                      a.supplyId == existing.id,
+                )) {
+              supplyActions.add(
+                FlashSupplyActionDraft(
+                  type: FlashSupplyActionType.deleteSupply,
+                  supplyId: existing.id,
+                  name: existing.name,
+                ),
+              );
+            }
+        }
+      }
+    }
+
+    // 9. Unknown members & clarifications & questions
     final unknownMembers = <String>[];
-    final rawUnknown = decoded['unknown_members'];
-    if (rawUnknown is List) {
-      for (final item in rawUnknown) {
+    if (decoded['unknown_members'] is List) {
+      for (final item in decoded['unknown_members'] as List) {
         final name = _readString(item);
         if (name.isNotEmpty &&
             _matchMember(name, activeMembers) == null &&
@@ -635,17 +1084,46 @@ ${trimmed.isEmpty ? '（请直接识别附带图片中的订单或聊天账单�
       }
     }
 
-    final questions = <String>[];
-    final rawQuestions = decoded['questions'];
-    if (rawQuestions is List) {
-      for (final q in rawQuestions) {
-        final text = _readString(q);
-        if (text.isNotEmpty) questions.add(text);
+    final clarifications = <FlashClarification>[];
+    if (decoded['clarifications'] is List) {
+      for (final entry in (decoded['clarifications'] as List).whereType<Map>()) {
+        final question = _readString(entry['question']);
+        if (question.isEmpty) continue;
+        final options = <FlashClarificationOption>[];
+        if (entry['options'] is List) {
+          for (final opt in (entry['options'] as List).whereType<Map>()) {
+            final label = _readString(opt['label']);
+            final answer = _readString(opt['answer']);
+            if (label.isNotEmpty) {
+              options.add(
+                FlashClarificationOption(
+                  label: label,
+                  answer: answer.isEmpty ? label : answer,
+                ),
+              );
+            }
+          }
+        }
+        clarifications.add(
+          FlashClarification(question: question, options: options),
+        );
       }
     }
-    if (questions.isEmpty && unknownMembers.isNotEmpty) {
+
+    final questions = <String>[];
+    if (decoded['questions'] is List) {
+      for (final q in decoded['questions'] as List) {
+        final text = _readString(q);
+        if (text.isNotEmpty && !clarifications.any((c) => c.question == text)) {
+          questions.add(text);
+        }
+      }
+    }
+    if (questions.isEmpty &&
+        clarifications.isEmpty &&
+        unknownMembers.isNotEmpty) {
       questions.add('请指定「${unknownMembers.join('、')}」分别对应哪位室友：');
-    } else if (unknownMembers.isEmpty) {
+    } else if (unknownMembers.isEmpty && clarifications.isEmpty) {
       final unknownPayerBills = bills.where((b) => b.payerUnknown).toList();
       final unknownPartBills = bills
           .where((b) => b.participantsUnknown)
@@ -664,123 +1142,138 @@ ${trimmed.isEmpty ? '（请直接识别附带图片中的订单或聊天账单�
 
     var commentary = _readString(decoded['commentary']);
     if (commentary.isEmpty) {
-      commentary = _defaultCommentary(bills, matters);
+      commentary = _defaultCommentary(
+        bills: bills,
+        billPayments: billPayments,
+        settlements: settlements,
+        billDeletes: billDeletes,
+        matters: matters,
+        matterUpdates: matterUpdates,
+        choreActions: choreActions,
+        supplyActions: supplyActions,
+        hasClarifications: clarifications.isNotEmpty || questions.isNotEmpty,
+      );
     }
 
     return FlashNoteResult(
       bills: bills,
       matters: matters,
+      billPayments: billPayments,
+      settlements: settlements,
+      billDeletes: billDeletes,
+      matterUpdates: matterUpdates,
+      choreActions: choreActions,
+      supplyActions: supplyActions,
       commentary: commentary,
-      usedAi: true,
       followUpQuestions: questions,
+      clarifications: clarifications,
       unknownMembers: unknownMembers,
     );
   }
+}
 
-  /// Offline heuristic fallback when no API key is configured or offline.
-  FlashNoteResult parseLocally({
-    required String input,
-    required List<Member> members,
-    DateTime? now,
-  }) {
-    final activeMembers = members.where((m) => m.active).toList();
-    if (activeMembers.isEmpty) {
-      return const FlashNoteResult(
-        bills: [],
-        matters: [],
-        commentary: '请先添加寝室成员后再记账。',
-        usedAi: false,
+String formatFriendlyTime(DateTime target, DateTime now) {
+  final targetDay = DateTime(target.year, target.month, target.day);
+  final today = DateTime(now.year, now.month, now.day);
+  final diffDays = today.difference(targetDay).inDays;
+  final dayLabel = switch (diffDays) {
+    0 => '今天',
+    1 => '昨天',
+    2 => '前天',
+    -1 => '明天',
+    _ => '${target.month}月${target.day}日',
+  };
+  final period = switch (target.hour) {
+    < 6 => '凌晨',
+    < 11 => '上午',
+    < 14 => '中午',
+    < 18 => '下午',
+    _ => '晚上',
+  };
+  final hh = target.hour.toString().padLeft(2, '0');
+  final mm = target.minute.toString().padLeft(2, '0');
+  return '$dayLabel $period $hh:$mm';
+}
+
+String _formatContext(DormAiContext? context, DateTime clock) {
+  if (context == null || context.isEmpty) return '';
+  final buf = StringBuffer();
+  if (context.recentBills.isNotEmpty) {
+    buf.writeln('\n\n【近期账单】');
+    for (final snap in context.recentBills) {
+      final bill = snap.bill;
+      final dt = DateTime.tryParse(bill.createdAt)?.toLocal();
+      final timeStr = dt == null
+          ? bill.createdAt
+          : '${_formatDateTime(dt)}（${formatFriendlyTime(dt, clock)}）';
+      final unpaid = [
+        for (final s in snap.shares)
+          if (s.amount > s.paid)
+            '${s.member}待付${_centsYuan(s.amount - s.paid)}元',
+      ];
+      final status = unpaid.isEmpty ? '已结清' : '未结清：${unpaid.join('、')}';
+      buf.writeln(
+        '- bill_id #${bill.id}「${bill.title}」| $timeStr | 总额${_centsYuan(bill.total)}元 | 付款人:${bill.payer} | $status',
       );
     }
-    final clock = now ?? DateTime.now();
-    final segments = input
-        .split(RegExp(r'[\n，,。；;！!]+'))
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList();
-
-    final bills = <FlashBillDraft>[];
-    final matters = <FlashMatterDraft>[];
-    final moneyPattern = RegExp(
-      r'(?:¥|￥|RMB)?\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块|块钱|¥|￥)?',
-    );
-    final reminderPattern = RegExp(r'(提醒|记得|值日|倒垃圾|打扫|交电费|交水费|买水|采购|取快递|拿外卖)');
-
-    for (final seg in segments) {
-      final matchedMembers = [
-        for (final m in activeMembers)
-          if (seg.contains(m.name) || m.aliases.any((a) => seg.contains(a))) m,
-      ];
-      final hasMoneyWord = RegExp(
-        r'(\d+(?:\.\d{1,2})?\s*(?:元|块|块钱))|(?:¥|￥)\s*\d+(?:\.\d{1,2})?|花了|垫付|请喝|买了|拼单|AA|平摊',
-      ).hasMatch(seg);
-      final moneyMatch = hasMoneyWord ? moneyPattern.firstMatch(seg) : null;
-
-      if (moneyMatch != null) {
-        final yuan = double.tryParse(moneyMatch.group(1)!) ?? 0;
-        final cents = (yuan * 100).round();
-        if (cents > 0) {
-          final payer = matchedMembers.isNotEmpty
-              ? matchedMembers.first
-              : activeMembers.first;
-          DateTime? billTime;
-          if (seg.contains('昨天') || seg.contains('昨晚')) {
-            billTime = DateTime(
-              clock.year,
-              clock.month,
-              clock.day - 1,
-              seg.contains('昨晚') ? 20 : clock.hour,
-              seg.contains('昨晚') ? 0 : clock.minute,
-            );
-          } else if (seg.contains('前天')) {
-            billTime = DateTime(clock.year, clock.month, clock.day - 2, 12, 0);
-          }
-          final title = _cleanBillTitle(seg, payer.name, moneyMatch.group(0)!);
-          bills.add(
-            FlashBillDraft(
-              title: title.isEmpty ? '寝室消费' : title,
-              payerId: payer.id,
-              payerName: payer.name,
-              totalCents: cents,
-              participantIds: activeMembers.map((m) => m.id).toList(),
-              createdAt: billTime,
-              payerUnknown: matchedMembers.isEmpty,
-            ),
-          );
-          continue;
-        }
-      }
-
-      if (reminderPattern.hasMatch(seg)) {
-        final owner = matchedMembers.isNotEmpty ? matchedMembers.first : null;
-        DateTime? due;
-        if (seg.contains('明天')) {
-          due = DateTime(clock.year, clock.month, clock.day + 1);
-        } else if (seg.contains('后天')) {
-          due = DateTime(clock.year, clock.month, clock.day + 2);
-        } else if (seg.contains('今天') || seg.contains('今晚')) {
-          due = DateTime(clock.year, clock.month, clock.day);
-        }
-        matters.add(
-          FlashMatterDraft(
-            title: seg.length > 32 ? '${seg.substring(0, 32)}…' : seg,
-            ownerId: owner?.id,
-            ownerName: owner?.name,
-            due: due,
-            urgent: seg.contains('紧急') || seg.contains('马上') || seg.contains('立刻'),
-          ),
-        );
-      }
-    }
-
-    return FlashNoteResult(
-      bills: bills,
-      matters: matters,
-      commentary: _defaultCommentary(bills, matters, offline: true),
-      usedAi: false,
-    );
   }
+  if (context.settlements.isNotEmpty) {
+    buf.writeln('\n【待结算汇总】');
+    for (final p in context.settlements) {
+      final total = p.charges.fold<int>(0, (s, c) => s + c.amount);
+      buf.writeln(
+        '- ${p.debtor} 欠 ${p.payer} ${_centsYuan(total)}元（${p.charges.length} 笔）',
+      );
+    }
+  }
+  if (context.matters.isNotEmpty) {
+    buf.writeln('\n【当前待办】');
+    for (final m in context.matters) {
+      buf.writeln(
+        '- matter_id #${m.id}「${m.title}」| 状态:${m.status.name}(${m.status.label}) | 负责人:${m.owner ?? '未指定'} | 截止:${m.dueDay ?? '无'}',
+      );
+    }
+  }
+  if (context.chores.isNotEmpty) {
+    buf.writeln('\n【活跃卫生排班任务】');
+    for (final c in context.chores) {
+      buf.writeln('- chore_id #${c.id}「${c.title}」| 周期:${c.cadence.label}');
+    }
+  }
+  if (context.shifts.isNotEmpty) {
+    buf.writeln('\n【近期卫生排班记录】');
+    for (final s in context.shifts) {
+      buf.writeln(
+        '- shift_id #${s.id}「${s.title}」| ${s.day} | 值日人:${s.member} | ${s.completedAt == null ? '未完成' : '已完成'}',
+      );
+    }
+  }
+  if (context.supplies.isNotEmpty) {
+    buf.writeln('\n【公共物资库存】');
+    for (final s in context.supplies) {
+      buf.writeln(
+        '- supply_id #${s.id}「${s.name}」| 分类:${s.category} | 库存:${s.quantity} | 状态:${s.status.name}(${s.status.label})${s.location.isEmpty ? '' : ' | 位置:${s.location}'}',
+      );
+    }
+  }
+  return buf.toString();
 }
+
+PurchaseStatus? _parseSupplyStatus(Object? raw) =>
+    switch (_readString(raw).toLowerCase()) {
+      'stocked' => PurchaseStatus.stocked,
+      'needed' => PurchaseStatus.needed,
+      'ordered' => PurchaseStatus.ordered,
+      _ => null,
+    };
+
+String _centsYuan(int cents) => (cents / 100).toStringAsFixed(2);
+
+String _formatDate(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+String _formatDateTime(DateTime d) =>
+    '${_formatDate(d)} ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
 Map<String, dynamic> _parseJsonObject(String text) {
   try {
@@ -804,6 +1297,13 @@ Map<String, dynamic> _parseJsonObject(String text) {
 }
 
 String _readString(Object? value) => value is String ? value.trim() : '';
+
+int? _readInt(Object? value) {
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
 
 int _yuanToCents(Object? value) {
   if (value is num) return math.max(0, (value * 100).round());
@@ -835,7 +1335,6 @@ Member? _matchMember(String name, List<Member> members) {
       return member;
     }
   }
-  // Handle common roommate nicknames like "老李", "小王", "阿张", "李总", "王哥".
   final stripped = target
       .replaceFirst(RegExp(r'^[老小阿大]'), '')
       .replaceFirst(RegExp(r'(?:总|哥|姐|弟|妹|同学|老板)$'), '')
@@ -877,36 +1376,39 @@ DateTime? _parseDateTime(String value) {
   return DateTime(year, month, day, hour, minute);
 }
 
-String _cleanBillTitle(String seg, String payerName, String moneyText) {
-  var text = seg
-      .replaceFirst(payerName, '')
-      .replaceFirst(moneyText, '')
-      .replaceAll(
-        RegExp(r'刚才|刚刚|今天|昨晚|垫付了?|买了|请喝|大家|平摊|AA|均摊|一共|总共|花了|块钱|元|块'),
-        '',
-      )
-      .trim();
-  if (text.length > 20) text = text.substring(0, 20);
-  return text;
-}
-
-String _defaultCommentary(
-  List<FlashBillDraft> bills,
-  List<FlashMatterDraft> matters, {
-  bool offline = false,
+String _defaultCommentary({
+  List<FlashBillDraft> bills = const [],
+  List<FlashBillPaymentDraft> billPayments = const [],
+  List<FlashSettlementDraft> settlements = const [],
+  List<FlashBillDeleteDraft> billDeletes = const [],
+  List<FlashMatterDraft> matters = const [],
+  List<FlashMatterUpdateDraft> matterUpdates = const [],
+  List<FlashChoreActionDraft> choreActions = const [],
+  List<FlashSupplyActionDraft> supplyActions = const [],
+  bool hasClarifications = false,
 }) {
-  if (bills.isEmpty && matters.isEmpty) {
-    return offline
-        ? '本地规则暂未识别到明确金额或提醒，配置 AI API 后可理解更复杂的截图和聊天记录。'
-        : '这段内容里暂时没发现明确的账单或待办，可以补充金额或提醒事项再试试。';
+  final total =
+      bills.length +
+      billPayments.length +
+      settlements.length +
+      billDeletes.length +
+      matters.length +
+      matterUpdates.length +
+      choreActions.length +
+      supplyActions.length;
+  if (total == 0) {
+    if (hasClarifications) return '有几条相似记录，先选一下具体是哪一条吧。';
+    return '暂时没发现明确操作，可以补充具体事项再试试。';
   }
-  final mode = offline ? '（离线规则解析）' : '';
-  if (bills.isNotEmpty && matters.isNotEmpty) {
-    return '已拆解 ${bills.length} 笔账单和 ${matters.length} 条事务$mode，核对无误后一键入库，寝室和平全靠它！';
-  }
-  if (bills.isNotEmpty) {
-    final payer = bills.first.payerName;
-    return '已识别 ${bills.length} 笔账单$mode！感谢 $payer 先行垫付，其余室友记得早日结清~';
-  }
-  return '已提炼 ${matters.length} 条寝室事务$mode，谁接单谁积功德！';
+  final parts = <String>[
+    if (bills.isNotEmpty) '${bills.length} 笔新账单',
+    if (billPayments.isNotEmpty) '${billPayments.length} 笔付款确认',
+    if (settlements.isNotEmpty) '${settlements.length} 笔合并结算',
+    if (billDeletes.isNotEmpty) '${billDeletes.length} 笔账单删除',
+    if (matters.isNotEmpty) '${matters.length} 条新待办',
+    if (matterUpdates.isNotEmpty) '${matterUpdates.length} 条待办更新',
+    if (choreActions.isNotEmpty) '${choreActions.length} 项卫生排班',
+    if (supplyActions.isNotEmpty) '${supplyActions.length} 项物资变更',
+  ];
+  return '已识别 ${parts.join('、')}，确认后一键执行。';
 }

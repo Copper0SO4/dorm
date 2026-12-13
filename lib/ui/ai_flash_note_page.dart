@@ -1,8 +1,6 @@
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,24 +8,17 @@ import '../domain/ai_flash_note.dart';
 import '../domain/clipboard_image.dart';
 import '../domain/ledger.dart';
 import '../domain/models.dart';
+import '../domain/schedule.dart';
 import '../game/bot_api.dart';
 import '../game/bot_profile.dart';
 import 'bot_api_dialog.dart';
 import 'common.dart';
 import 'members_dialog.dart';
-import 'save_document.dart';
-
-enum _FlashTab { flash, groupOrder }
 
 class AiFlashNotePage extends StatefulWidget {
-  const AiFlashNotePage({
-    super.key,
-    required this.controller,
-    this.initialGroupOrder = false,
-  });
+  const AiFlashNotePage({super.key, required this.controller});
 
   final DormController controller;
-  final bool initialGroupOrder;
 
   @override
   State<AiFlashNotePage> createState() => _AiFlashNotePageState();
@@ -37,56 +28,57 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
   final _clipboardImage = const ClipboardImageService();
   final _aiService = const AiFlashNoteService();
 
-  late _FlashTab _tab = widget.initialGroupOrder
-      ? _FlashTab.groupOrder
-      : _FlashTab.flash;
-
-  // Tab 1: AI Flash Note (Multimodal Vision + Follow-up)
   final _inputCtrl = TextEditingController();
-  final _inputFocus = FocusNode();
+  late final _inputFocus = FocusNode(onKeyEvent: _handleInputKeyEvent);
   final _followUpCtrl = TextEditingController();
+
+  KeyEventResult _handleInputKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (!isEnter) return KeyEventResult.ignored;
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    final composing = _inputCtrl.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (!_aiBusy) {
+      _runParse();
+    }
+    return KeyEventResult.handled;
+  }
+
   Uint8List? _attachedImageBytes;
   String _attachedImageMime = 'image/png';
   String? _attachedImageName;
   bool _pasteBusy = false;
   bool _aiBusy = false;
   String? _statusError;
+
   FlashNoteResult? _result;
   List<FlashBillDraft> _billDrafts = [];
+  List<FlashBillPaymentDraft> _paymentDrafts = [];
+  List<FlashSettlementDraft> _settlementDrafts = [];
+  List<FlashBillDeleteDraft> _billDeleteDrafts = [];
   List<FlashMatterDraft> _matterDrafts = [];
+  List<FlashMatterUpdateDraft> _matterUpdateDrafts = [];
+  List<FlashChoreActionDraft> _choreDrafts = [];
+  List<FlashSupplyActionDraft> _supplyDrafts = [];
+
   final Map<String, int> _unknownMappings = {};
+  final Map<int, String> _clarificationSelections = {};
   final Set<int> _followUpParticipants = {};
   int? _followUpPayerId;
-
-  // Tab 2: Group Order Calculator
-  final _shopCtrl = TextEditingController(text: '外卖拼单');
-  final _discountCtrl = TextEditingController(text: '15');
-  final _extraFeeCtrl = TextEditingController(text: '5');
-  int? _groupPayerId;
-  DateTime _groupOrderTime = DateTime.now();
-  final Map<int, TextEditingController> _priceCtrls = {};
-  final Map<int, TextEditingController> _itemCtrls = {};
 
   @override
   void initState() {
     super.initState();
-    _syncGroupMembers();
     _inputFocus.addListener(() {
       if (mounted) setState(() {});
     });
-  }
-
-  void _syncGroupMembers() {
-    final active = _activeMembers;
-    if (active.isEmpty) return;
-    _groupPayerId ??= active.first.id;
-    if (!active.any((m) => m.id == _groupPayerId)) {
-      _groupPayerId = active.first.id;
-    }
-    for (final m in active) {
-      _priceCtrls.putIfAbsent(m.id, TextEditingController.new);
-      _itemCtrls.putIfAbsent(m.id, TextEditingController.new);
-    }
   }
 
   List<Member> get _activeMembers => widget.controller.repository
@@ -99,15 +91,6 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _followUpCtrl.dispose();
-    _shopCtrl.dispose();
-    _discountCtrl.dispose();
-    _extraFeeCtrl.dispose();
-    for (final c in _priceCtrls.values) {
-      c.dispose();
-    }
-    for (final c in _itemCtrls.values) {
-      c.dispose();
-    }
     super.dispose();
   }
 
@@ -242,218 +225,297 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
     );
   }
 
-  Future<void> _runParse({
-    required bool useAi,
-    String? followUpAnswer,
-  }) async {
+  Future<void> _runParse({String? followUpAnswer}) async {
     final text = _inputCtrl.text.trim();
     final hasImage = _attachedImageBytes != null;
-    if (text.isEmpty && !(useAi && hasImage)) {
-      setState(() => _statusError = '请先输入文字或 Ctrl+V 粘贴截图');
+    if (text.isEmpty && !hasImage) {
+      setState(() => _statusError = '请先输入内容或 Ctrl+V 粘贴截图');
       return;
     }
     final members = _activeMembers;
     if (members.isEmpty) {
-      setState(() => _statusError = '请先添加寝室成员后再记账');
+      setState(() => _statusError = '请先添加寝室成员');
       return;
     }
-    if (useAi) {
-      final profile = BotProfile.fromPreferences(
+    final profile = BotProfile.fromPreferences(
+      widget.controller.repository.preferences,
+    );
+    if (!profile.usable) {
+      await showBotApiDialog(context, widget.controller);
+      if (!mounted) return;
+      final updated = BotProfile.fromPreferences(
         widget.controller.repository.preferences,
       );
-      if (!profile.usable) {
-        await showBotApiDialog(context, widget.controller);
-        if (!mounted) return;
-        final updated = BotProfile.fromPreferences(
-          widget.controller.repository.preferences,
-        );
-        if (!updated.usable) return;
-      }
+      if (!updated.usable) return;
     }
     setState(() {
       _aiBusy = true;
       _statusError = null;
     });
     try {
-      final FlashNoteResult parsed;
-      if (useAi) {
-        final profile = BotProfile.fromPreferences(
-          widget.controller.repository.preferences,
-        );
-        parsed = await _aiService.parseWithAi(
-          profile: profile,
-          input: text,
-          members: members,
-          imageBytes: hasImage ? _attachedImageBytes : null,
-          imageMimeType: _attachedImageMime,
-          previousQuestions: _result?.followUpQuestions ?? const [],
-          followUpAnswer: followUpAnswer,
-        );
-      } else {
-        parsed = _aiService.parseLocally(input: text, members: members);
-      }
+      final activeProfile = BotProfile.fromPreferences(
+        widget.controller.repository.preferences,
+      );
+      final aiContext = DormAiContext.fromRepository(
+        widget.controller.repository,
+      );
+      final prevQuestions = <String>[
+        ...?_result?.clarifications.map((c) => c.question),
+        ...?_result?.followUpQuestions,
+      ];
+      final parsed = await _aiService.parseWithAi(
+        profile: activeProfile,
+        input: text,
+        members: members,
+        context: aiContext,
+        imageBytes: hasImage ? _attachedImageBytes : null,
+        imageMimeType: _attachedImageMime,
+        previousQuestions: prevQuestions,
+        followUpAnswer: followUpAnswer,
+      );
       if (!mounted) return;
       setState(() {
         _result = parsed;
         _billDrafts = List.of(parsed.bills);
+        _paymentDrafts = List.of(parsed.billPayments);
+        _settlementDrafts = List.of(parsed.settlements);
+        _billDeleteDrafts = List.of(parsed.billDeletes);
         _matterDrafts = List.of(parsed.matters);
+        _matterUpdateDrafts = List.of(parsed.matterUpdates);
+        _choreDrafts = List.of(parsed.choreActions);
+        _supplyDrafts = List.of(parsed.supplyActions);
         _unknownMappings.clear();
+        _clarificationSelections.clear();
         _followUpParticipants.clear();
         _followUpPayerId = null;
-        if (followUpAnswer != null) _followUpCtrl.clear();
+        _followUpCtrl.clear();
       });
     } on BotHttpException catch (e) {
       if (mounted) setState(() => _statusError = e.message);
     } catch (e) {
       if (mounted) {
-        setState(() => _statusError = errorText(e, fallback: '解析失败，请稍后重试'));
+        setState(() => _statusError = errorText(e, fallback: 'AI 解析失败，请重试'));
       }
     } finally {
       if (mounted) setState(() => _aiBusy = false);
     }
   }
 
+  int get _selectedActionCount =>
+      _billDrafts.where((b) => b.selected).length +
+      _paymentDrafts.where((p) => p.selected).length +
+      _settlementDrafts.where((s) => s.selected).length +
+      _billDeleteDrafts.where((d) => d.selected).length +
+      _matterDrafts.where((m) => m.selected).length +
+      _matterUpdateDrafts.where((m) => m.selected).length +
+      _choreDrafts.where((c) => c.selected).length +
+      _supplyDrafts.where((s) => s.selected).length;
+
   void _commitParsedDrafts() {
-    final selectedBills = _billDrafts.where((b) => b.selected).toList();
-    final selectedMatters = _matterDrafts.where((m) => m.selected).toList();
-    if (selectedBills.isEmpty && selectedMatters.isEmpty) {
-      notify(context, '请至少勾选一条账单或事务');
+    final billsToAdd = _billDrafts.where((b) => b.selected).toList();
+    final paymentsToRecord = _paymentDrafts.where((p) => p.selected).toList();
+    final settlementsToRun =
+        _settlementDrafts.where((s) => s.selected).toList();
+    final billsToDelete = _billDeleteDrafts.where((d) => d.selected).toList();
+    final mattersToAdd = _matterDrafts.where((m) => m.selected).toList();
+    final mattersToUpdate =
+        _matterUpdateDrafts.where((m) => m.selected).toList();
+    final choresToRun = _choreDrafts.where((c) => c.selected).toList();
+    final suppliesToRun = _supplyDrafts.where((s) => s.selected).toList();
+
+    if (billsToAdd.isEmpty &&
+        paymentsToRecord.isEmpty &&
+        settlementsToRun.isEmpty &&
+        billsToDelete.isEmpty &&
+        mattersToAdd.isEmpty &&
+        mattersToUpdate.isEmpty &&
+        choresToRun.isEmpty &&
+        suppliesToRun.isEmpty) {
+      notify(context, '请至少勾选一条要执行的操作');
       return;
     }
-    if (selectedBills.any(
-      (b) =>
-          !b.isGroupOrder &&
-          b.effectiveSharedCents > 0 &&
-          b.participantIds.isEmpty,
+    if (billsToAdd.any(
+      (b) => b.effectiveSharedCents > 0 && b.participantIds.isEmpty,
     )) {
-      notify(context, '请先确认账单参与平摊的成员后再写入');
+      notify(context, '有公共账单尚未选择参与平摊成员，请先确认');
       return;
     }
+
+    final repo = widget.controller.repository;
     try {
       widget.controller.write(() {
-        for (final bill in selectedBills) {
-          widget.controller.repository.addBill(bill.toBillDraft());
+        for (final bill in billsToAdd) {
+          repo.addBill(bill.toBillDraft());
         }
-        for (final matter in selectedMatters) {
-          widget.controller.repository.saveMatter(matter.toMatterDraft());
+        for (final payment in paymentsToRecord) {
+          repo.recordTransfer(
+            payment.billId,
+            payment.memberId,
+            payment.amountCents,
+          );
+        }
+        for (final settlement in settlementsToRun) {
+          repo.recordSettlement(
+            settlement.debtorId,
+            settlement.payerId,
+            settlement.expectedByBill,
+            settlement.amountCents,
+          );
+        }
+        for (final del in billsToDelete) {
+          repo.deleteBill(del.billId);
+        }
+        for (final matter in mattersToAdd) {
+          repo.saveMatter(matter.toMatterDraft());
+        }
+        for (final update in mattersToUpdate) {
+          if (update.targetStatus != null) {
+            repo.setMatterStatus(update.matterId, update.targetStatus!);
+          }
+          if (update.archive) {
+            repo.archiveMatter(update.matterId, true);
+          }
+        }
+        for (final chore in choresToRun) {
+          switch (chore.type) {
+            case FlashChoreActionType.completeShift:
+              if (chore.shiftId != null) {
+                repo.completeShift(chore.shiftId!);
+              }
+            case FlashChoreActionType.reassignShift:
+              if (chore.shiftId != null && chore.toMemberId != null) {
+                repo.reassignShift(chore.shiftId!, chore.toMemberId!);
+              }
+            case FlashChoreActionType.swapShifts:
+              if (chore.shiftId != null && chore.secondShiftId != null) {
+                repo.swapShifts(chore.shiftId!, chore.secondShiftId!);
+              }
+            case FlashChoreActionType.addChore:
+              repo.addChore(
+                chore.title,
+                chore.cadence ?? Cadence.weekly,
+                chore.startDate ?? today(),
+              );
+            case FlashChoreActionType.renameChore:
+              if (chore.choreId != null && chore.newTitle != null) {
+                repo.renameChore(chore.choreId!, chore.newTitle!);
+              }
+            case FlashChoreActionType.archiveChore:
+              if (chore.choreId != null) {
+                repo.archiveChore(chore.choreId!, today());
+              }
+          }
+        }
+        for (final supply in suppliesToRun) {
+          switch (supply.type) {
+            case FlashSupplyActionType.addSupply:
+              repo.saveSupply(supply.toSupplyDraft());
+            case FlashSupplyActionType.updateSupply:
+              if (supply.supplyId != null) {
+                repo.saveSupply(supply.toSupplyDraft(), id: supply.supplyId);
+              }
+            case FlashSupplyActionType.markOrdered:
+              if (supply.supplyId != null) {
+                repo.markSupplyOrdered(supply.supplyId!);
+              }
+            case FlashSupplyActionType.receiveSupply:
+              if (supply.supplyId != null) {
+                repo.receiveSupply(supply.supplyId!, supply.receiveUnits);
+              }
+            case FlashSupplyActionType.deleteSupply:
+              if (supply.supplyId != null) {
+                repo.deleteSupply(supply.supplyId!);
+              }
+          }
         }
       });
       notify(
         context,
-        '已一键入库：${selectedBills.length} 笔账单、${selectedMatters.length} 条事务',
+        _buildCommitMessage(
+          bills: billsToAdd.length,
+          payments: paymentsToRecord.length,
+          settlements: settlementsToRun.length,
+          billDeletes: billsToDelete.length,
+          matters: mattersToAdd.length,
+          matterUpdates: mattersToUpdate.length,
+          chores: choresToRun.length,
+          supplies: suppliesToRun.length,
+        ),
       );
-      setState(() {
-        _result = null;
-        _billDrafts = [];
-        _matterDrafts = [];
-        _followUpCtrl.clear();
-      });
-    } catch (e) {
-      notify(context, errorText(e, fallback: '写入失败'));
+      if (mounted) {
+        setState(() {
+          _result = null;
+          _billDrafts = [];
+          _paymentDrafts = [];
+          _settlementDrafts = [];
+          _billDeleteDrafts = [];
+          _matterDrafts = [];
+          _matterUpdateDrafts = [];
+          _choreDrafts = [];
+          _supplyDrafts = [];
+          _inputCtrl.clear();
+          _attachedImageBytes = null;
+          _attachedImageName = null;
+        });
+      }
+    } catch (error) {
+      notify(context, errorText(error));
     }
   }
 
-  int _parseYuanField(TextEditingController ctrl) {
-    final cleaned = ctrl.text.trim().replaceAll(RegExp(r'[^0-9.]'), '');
+  String _buildCommitMessage({
+    required int bills,
+    required int payments,
+    required int settlements,
+    required int billDeletes,
+    required int matters,
+    required int matterUpdates,
+    required int chores,
+    required int supplies,
+  }) {
+    final parts = <String>[
+      if (bills > 0) '$bills 笔新账单',
+      if (payments > 0) '$payments 笔付款确认',
+      if (settlements > 0) '$settlements 笔合并结算',
+      if (billDeletes > 0) '$billDeletes 笔账单删除',
+      if (matters > 0) '$matters 条新待办',
+      if (matterUpdates > 0) '$matterUpdates 条待办更新',
+      if (chores > 0) '$chores 项卫生排班',
+      if (supplies > 0) '$supplies 项物资变更',
+    ];
+    return '已执行：${parts.join('、')}';
+  }
+
+  int _parseYuanField(TextEditingController controller) {
+    final cleaned = controller.text.trim().replaceAll(RegExp(r'[^0-9.]'), '');
     final value = double.tryParse(cleaned);
-    if (value == null || value <= 0) return 0;
+    if (value == null || value < 0) return 0;
     return (value * 100).round();
   }
 
-  GroupOrderBreakdown _currentGroupBreakdown() {
-    final active = _activeMembers;
-    final items = <GroupOrderItem>[];
-    for (final m in active) {
-      final cents = _parseYuanField(_priceCtrls[m.id]!);
-      if (cents > 0) {
-        items.add(
-          GroupOrderItem(
-            memberId: m.id,
-            memberName: m.name,
-            originalCents: cents,
-            itemName: _itemCtrls[m.id]!.text.trim(),
-          ),
-        );
-      }
-    }
-    return calculateGroupOrder(
-      items: items,
-      discountCents: _parseYuanField(_discountCtrl),
-      extraFeeCents: _parseYuanField(_extraFeeCtrl),
-    );
-  }
+  String _formatDateTime(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} '
+      '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
-  void _saveGroupOrderToLedger() {
-    final breakdown = _currentGroupBreakdown();
-    final payerId = _groupPayerId;
-    if (breakdown.shares.isEmpty || payerId == null) {
-      notify(context, '请至少为一位室友填写菜品原价');
-      return;
-    }
-    final title = _shopCtrl.text.trim().isEmpty ? '外卖拼单' : _shopCtrl.text.trim();
-    try {
-      widget.controller.write(() {
-        widget.controller.repository.addBill(
-          breakdown.toBillDraft(
-            title: title,
-            payerId: payerId,
-            createdAt: _groupOrderTime,
-          ),
-        );
-      });
-      notify(context, '拼单账单「$title」已按比例精准入账');
-    } catch (e) {
-      notify(context, errorText(e, fallback: '记账失败'));
-    }
-  }
-
-  void _fillSamplePrompt(String sample) {
-    setState(() {
-      _statusError = null;
-      _inputCtrl.text = sample;
-    });
-  }
-
-  String _formatDateTime(DateTime dt) =>
-      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
-      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
-
-  Future<DateTime?> _pickDateTime(DateTime initial) async {
-    final pickedDate = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
-    );
-    if (pickedDate == null || !mounted) return null;
-    final pickedTime = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initial),
-    );
-    return DateTime(
-      pickedDate.year,
-      pickedDate.month,
-      pickedDate.day,
-      pickedTime?.hour ?? initial.hour,
-      pickedTime?.minute ?? initial.minute,
-    );
-  }
-
-  Future<void> _editBillDraftInline(int index, List<Member> members) async {
+  Future<void> _editBillDraft(
+    BuildContext context,
+    int index,
+    List<Member> members,
+  ) async {
     final draft = _billDrafts[index];
     final titleCtrl = TextEditingController(text: draft.title);
     final sharedCtrl = TextEditingController(
       text: (draft.effectiveSharedCents / 100).toStringAsFixed(2),
     );
-    final selectedIds = Set<int>.of(draft.participantIds);
+    final selectedIds = draft.participantIds.toSet();
     var billTime = draft.createdAt ?? DateTime.now();
     var timeEdited = draft.createdAt != null;
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setModalState) => AlertDialog(
-          title: const Text('微调账单草稿'),
+        builder: (dialogContext, setModalState) => AlertDialog(
+          title: const Text('调整账单草稿'),
           content: SizedBox(
             width: 400,
             child: SingleChildScrollView(
@@ -464,59 +526,94 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                 children: [
                   TextField(
                     controller: titleCtrl,
-                    decoration: const InputDecoration(labelText: '账单标题'),
+                    decoration: const InputDecoration(labelText: '账单名称'),
                   ),
-                  if (!draft.isGroupOrder)
-                    TextField(
-                      controller: sharedCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: '公共平摊金额（元）',
-                        prefixText: '¥ ',
-                      ),
+                  TextField(
+                    controller: sharedCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
                     ),
+                    decoration: const InputDecoration(
+                      labelText: '公共平摊金额（元）',
+                      prefixText: '¥ ',
+                    ),
+                  ),
                   Row(
                     children: [
+                      const Icon(Icons.schedule_outlined, size: 18),
+                      const SizedBox(width: 6),
                       Expanded(
-                        child: Text('消费时间：${_formatDateTime(billTime)}'),
+                        child: Text(
+                          timeEdited ? _formatDateTime(billTime) : '当前时间',
+                        ),
                       ),
                       TextButton(
                         onPressed: () async {
-                          final next = await _pickDateTime(billTime);
-                          if (next != null) {
+                          final picked = await showDatePicker(
+                            context: dialogContext,
+                            initialDate: billTime,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(
+                              const Duration(days: 365),
+                            ),
+                          );
+                          if (picked != null) {
                             setModalState(() {
-                              billTime = next;
+                              billTime = DateTime(
+                                picked.year,
+                                picked.month,
+                                picked.day,
+                                billTime.hour,
+                                billTime.minute,
+                              );
                               timeEdited = true;
                             });
                           }
                         },
-                        child: const Text('修改时间'),
+                        child: const Text('日期'),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final picked = await showTimePicker(
+                            context: dialogContext,
+                            initialTime: TimeOfDay.fromDateTime(billTime),
+                          );
+                          if (picked != null) {
+                            setModalState(() {
+                              billTime = DateTime(
+                                billTime.year,
+                                billTime.month,
+                                billTime.day,
+                                picked.hour,
+                                picked.minute,
+                              );
+                              timeEdited = true;
+                            });
+                          }
+                        },
+                        child: const Text('时间'),
                       ),
                     ],
                   ),
-                  if (!draft.isGroupOrder) ...[
-                    const Text('参与平摊成员'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final m in members)
-                          FilterChip(
-                            label: Text(m.name),
-                            selected: selectedIds.contains(m.id),
-                            onSelected: (v) => setModalState(() {
-                              if (v) {
-                                selectedIds.add(m.id);
-                              } else if (selectedIds.length > 1) {
-                                selectedIds.remove(m.id);
-                              }
-                            }),
-                          ),
-                      ],
-                    ),
-                  ],
+                  const Text('参与平摊成员'),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final m in members)
+                        FilterChip(
+                          label: Text(m.name),
+                          selected: selectedIds.contains(m.id),
+                          onSelected: (v) => setModalState(() {
+                            if (v) {
+                              selectedIds.add(m.id);
+                            } else {
+                              selectedIds.remove(m.id);
+                            }
+                          }),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -528,7 +625,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('应用修改'),
+              child: const Text('应用'),
             ),
           ],
         ),
@@ -538,9 +635,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
       final newTitle = titleCtrl.text.trim().isEmpty
           ? draft.title
           : titleCtrl.text.trim();
-      final newShared = draft.isGroupOrder
-          ? 0
-          : _parseYuanField(sharedCtrl);
+      final newShared = _parseYuanField(sharedCtrl);
       final personalSum = draft.personalAmounts.values.fold<int>(
         0,
         (a, b) => a + b,
@@ -548,16 +643,10 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
       setState(() {
         _billDrafts[index] = draft.copyWith(
           title: newTitle,
-          sharedCents: draft.isGroupOrder ? draft.sharedCents : newShared,
-          totalCents: draft.isGroupOrder
-              ? draft.totalCents
-              : newShared + personalSum,
-          participantIds: draft.isGroupOrder
-              ? draft.participantIds
-              : selectedIds.toList(),
-          participantsUnknown: draft.isGroupOrder
-              ? draft.participantsUnknown
-              : selectedIds.isEmpty,
+          sharedCents: newShared,
+          totalCents: newShared + personalSum,
+          participantIds: selectedIds.toList(),
+          participantsUnknown: newShared > 0 && selectedIds.isEmpty,
           createdAt: timeEdited ? billTime : null,
         );
       });
@@ -571,83 +660,59 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        _syncGroupMembers();
         final members = _activeMembers;
         final profile = BotProfile.fromPreferences(
           widget.controller.repository.preferences,
         );
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('AI 闪记 & 外卖拼单'),
-            actions: [
-              TextButton.icon(
-                onPressed: () => showBotApiDialog(context, widget.controller),
-                icon: const Icon(Icons.tune_outlined),
-                label: Text(
-                  profile.usable ? '${profile.provider.label} · 设置' : '配置 AI',
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          body: PageBody(
-            storageKey: 'ai_flash_note',
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: panelGap),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: SegmentedButton<_FlashTab>(
-                    segments: const [
-                      ButtonSegment(
-                        value: _FlashTab.flash,
-                        icon: Icon(Icons.auto_awesome_outlined),
-                        label: Text('AI 闪记'),
-                      ),
-                      ButtonSegment(
-                        value: _FlashTab.groupOrder,
-                        icon: Icon(Icons.receipt_long_outlined),
-                        label: Text('外卖拼单 & 复古小票'),
-                      ),
-                    ],
-                    selected: {_tab},
-                    onSelectionChanged: (s) => setState(() => _tab = s.single),
+        return PageBody(
+          storageKey: 'ai_assistant',
+          children: [
+            PageHeading(
+              'AI 助手',
+              '用一句话或截图管理账单、结算、排班、物资与待办。',
+              actions: [
+                OutlinedButton.icon(
+                  onPressed: () => showBotApiDialog(context, widget.controller),
+                  icon: Icon(
+                    profile.usable
+                        ? Icons.bolt_rounded
+                        : Icons.tune_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    profile.usable
+                        ? '${profile.displayLabel} · ${profile.model}'
+                        : '配置 AI 模型',
                   ),
                 ),
-              ),
-              if (members.isEmpty)
-                EmptyPanel(
-                  icon: Icons.group_add_outlined,
-                  title: '还没有寝室成员',
-                  detail: '先添加寝室成员，AI 闪记和拼单计算才能自动匹配付款人与分摊人。',
-                  action: FilledButton.icon(
-                    onPressed: () => showMembers(context, widget.controller),
-                    icon: const Icon(Icons.person_add_alt_1),
-                    label: const Text('添加室友'),
-                  ),
-                )
-              else if (_tab == _FlashTab.flash)
-                _buildFlashTab(context, profile, members)
-              else
-                _buildGroupOrderTab(context, members),
-            ],
-          ),
+              ],
+            ),
+            if (members.isEmpty)
+              EmptyPanel(
+                icon: Icons.group_add_outlined,
+                title: '还没有寝室成员',
+                detail: '先添加室友，AI 助手才能识别成员并管理账单、待办和排班。',
+                action: FilledButton.icon(
+                  onPressed: () => showMembers(context, widget.controller),
+                  icon: const Icon(Icons.person_add_alt_1),
+                  label: const Text('添加室友'),
+                ),
+              )
+            else
+              _buildAssistantBody(context, profile, members),
+          ],
         );
       },
     );
   }
 
-  Widget _buildFlashTab(
+  Widget _buildAssistantBody(
     BuildContext context,
     BotProfile profile,
     List<Member> members,
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final sampleNames = members.map((m) => m.name).toList();
-    final n1 = sampleNames.isNotEmpty ? sampleNames[0] : '室友A';
-    final n2 = sampleNames.length > 1 ? sampleNames[1] : '室友B';
-    final n3 = sampleNames.length > 2 ? sampleNames[2] : '室友C';
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -667,36 +732,9 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 10,
                 children: [
-                  Row(
-                    children: [
-                      Icon(
-                        profile.usable
-                            ? Icons.bolt_rounded
-                            : Icons.key_off_outlined,
-                        color: profile.usable ? colors.primary : colors.outline,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          profile.usable
-                              ? '${profile.provider.label} · ${profile.model}'
-                              : '未配置 AI 模型',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () =>
-                            showBotApiDialog(context, widget.controller),
-                        child: Text(profile.usable ? '模型设置' : '去配置'),
-                      ),
-                    ],
-                  ),
                   Container(
                     decoration: BoxDecoration(
-                      color: colors.surfaceContainerLow,
+                      color: colors.surface,
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: _inputFocus.hasFocus
@@ -750,7 +788,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                       Text(
-                                        '图片附件 · 解析时将由多模态模型直接识别',
+                                        '图片附件 · 点击缩略图可查看大图',
                                         style: theme.textTheme.bodySmall
                                             ?.copyWith(color: colors.primary),
                                       ),
@@ -779,7 +817,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                           child: TextField(
                             controller: _inputCtrl,
                             focusNode: _inputFocus,
-                            minLines: _attachedImageBytes != null ? 2 : 4,
+                            minLines: _attachedImageBytes != null ? 2 : 3,
                             maxLines: 8,
                             onChanged: (_) => setState(() {}),
                             decoration: InputDecoration(
@@ -793,11 +831,11 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                               ),
                               hintText: _attachedImageBytes != null
                                   ? '可补充说明（例如：张三付的、昨天晚上的）…'
-                                  : '输入记账内容、粘贴聊天记录，或直接 Ctrl+V 粘贴截图\n例如：昨天三个人吃疯狂星期四花了105，其中3块是$n1单独的',
+                                  : '输入指令或 Ctrl+V 粘贴截图，例如：昨天的疯狂星期四张三给过钱了 / 抽纸没了标待采购 / 删掉所有卫生排班',
                               suffixIcon: _inputCtrl.text.isEmpty
                                   ? null
                                   : IconButton(
-                                      tooltip: '清空文字',
+                                      tooltip: '清空',
                                       onPressed: () => setState(() {
                                         _inputCtrl.clear();
                                         _statusError = null;
@@ -813,22 +851,35 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: _pasteBusy ? null : _pickImage,
-                        icon: const Icon(Icons.add_photo_alternate_outlined),
-                        label: const Text('添加截图'),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _pasteBusy ? null : _pickImage,
+                            icon: const Icon(
+                              Icons.add_photo_alternate_outlined,
+                              size: 18,
+                            ),
+                            label: const Text('选图'),
+                          ),
+                          if (_clipboardImage.supportsClipboardImage)
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _pasteBusy ? null : _pasteClipboardImage,
+                              icon: const Icon(
+                                Icons.content_paste_go_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('粘贴截图'),
+                            ),
+                        ],
                       ),
-                      if (_clipboardImage.supportsClipboardImage)
-                        OutlinedButton.icon(
-                          onPressed: _pasteBusy ? null : _pasteClipboardImage,
-                          icon: const Icon(Icons.content_paste_go_outlined),
-                          label: const Text('粘贴截图'),
-                        ),
                       FilledButton.icon(
-                        onPressed: _aiBusy
-                            ? null
-                            : () => _runParse(useAi: true),
+                        onPressed: _aiBusy ? null : () => _runParse(),
                         icon: _aiBusy
                             ? const SizedBox(
                                 width: 16,
@@ -841,112 +892,86 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                                 profile.usable
                                     ? Icons.auto_awesome
                                     : Icons.tune_outlined,
+                                size: 18,
                               ),
                         label: Text(
                           _aiBusy
-                              ? 'AI 解析中…'
+                              ? '解析中…'
                               : profile.usable
-                              ? 'AI 智能解析'
+                              ? 'AI 解析'
                               : '配置 AI 并解析',
                         ),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: _aiBusy
-                            ? null
-                            : () => _runParse(useAi: false),
-                        icon: const Icon(Icons.offline_bolt_outlined),
-                        label: const Text('离线规则解析'),
-                      ),
                     ],
                   ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text('快速填入示例：', style: theme.textTheme.labelMedium),
-                    ActionChip(
-                      label: const Text('昨天聚餐 + 个人专属'),
-                      onPressed: () => _fillSamplePrompt(
-                        '昨天$n1、$n2、$n3出去吃疯狂星期四花了105，其中3块是$n1单独的',
-                      ),
-                    ),
-                    ActionChip(
-                      label: const Text('水费 + 倒垃圾提醒'),
-                      onPressed: () => _fillSamplePrompt(
-                        '刚才$n1垫付了36块买两桶水大家平摊，明天提醒$n2倒垃圾并交电费',
-                      ),
-                    ),
-                    ActionChip(
-                      label: const Text('外卖拼单满减'),
-                      onPressed: () => _fillSamplePrompt(
-                        '中午拼单黄焖鸡外卖，$n1付的钱：$n1点了24元，$n2点了19元，$n3点了17元，满50减15，配送加包装费一共6元',
-                      ),
-                    ),
-                  ],
-                ),
-                if (_statusError != null)
-                  Text(
-                    _statusError!,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: colors.error,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (_result != null) ...[
-          if (_result!.followUpQuestions.isNotEmpty ||
-              _result!.unknownMembers.isNotEmpty)
-            _buildFollowUpCard(
-              context,
-              members,
-              _result!.followUpQuestions,
-              _result!.unknownMembers,
-            ),
-          Card(
-            color: colors.secondaryContainer.withValues(alpha: 0.45),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    _result!.usedAi
-                        ? Icons.chat_bubble_outline_rounded
-                        : Icons.tips_and_updates_outlined,
-                    color: colors.onSecondaryContainer,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      _result!.commentary,
+                  if (_statusError != null)
+                    Text(
+                      _statusError!,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSecondaryContainer,
-                        fontWeight: FontWeight.w600,
+                        color: colors.error,
                       ),
                     ),
-                  ),
                 ],
               ),
             ),
           ),
-          for (var i = 0; i < _billDrafts.length; i++)
-            _buildBillDraftCard(context, i, _billDrafts[i], members),
-          for (var i = 0; i < _matterDrafts.length; i++)
-            _buildMatterDraftCard(context, i, _matterDrafts[i]),
-          if (_billDrafts.isNotEmpty || _matterDrafts.isNotEmpty)
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                onPressed: _commitParsedDrafts,
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('一键写入 Dorm'),
+          if (_result != null) ...[
+            if (_result!.needsConfirmation)
+              _buildFollowUpCard(context, members, _result!),
+            Card(
+              color: colors.secondaryContainer.withValues(alpha: 0.45),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      color: colors.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _result!.commentary,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSecondaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
+            for (var i = 0; i < _paymentDrafts.length; i++)
+              _buildPaymentDraftCard(context, i, _paymentDrafts[i]),
+            for (var i = 0; i < _settlementDrafts.length; i++)
+              _buildSettlementDraftCard(context, i, _settlementDrafts[i]),
+            for (var i = 0; i < _billDrafts.length; i++)
+              _buildBillDraftCard(context, i, _billDrafts[i], members),
+            for (var i = 0; i < _billDeleteDrafts.length; i++)
+              _buildBillDeleteCard(context, i, _billDeleteDrafts[i]),
+            for (var i = 0; i < _choreDrafts.length; i++)
+              _buildChoreDraftCard(context, i, _choreDrafts[i]),
+            for (var i = 0; i < _supplyDrafts.length; i++)
+              _buildSupplyDraftCard(context, i, _supplyDrafts[i]),
+            for (var i = 0; i < _matterUpdateDrafts.length; i++)
+              _buildMatterUpdateCard(context, i, _matterUpdateDrafts[i]),
+            for (var i = 0; i < _matterDrafts.length; i++)
+              _buildMatterDraftCard(context, i, _matterDrafts[i]),
+            if (_result!.hasActions)
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  onPressed: _selectedActionCount == 0
+                      ? null
+                      : _commitParsedDrafts,
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: Text('一键执行（$_selectedActionCount 项）'),
+                ),
+              ),
+          ],
         ],
-      ],
       ),
     );
   }
@@ -954,17 +979,31 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
   Widget _buildFollowUpCard(
     BuildContext context,
     List<Member> members,
-    List<String> questions,
-    List<String> unknownMembers,
+    FlashNoteResult result,
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final clarifications = result.clarifications;
+    final questions = result.followUpQuestions;
+    final unknownMembers = result.unknownMembers;
     final hasUnknown = unknownMembers.isNotEmpty;
     final askPayer = _billDrafts.any((b) => b.payerUnknown);
     final askParticipants = _billDrafts.any((b) => b.participantsUnknown);
-    final multiConfirm = hasUnknown || askParticipants;
+
+    final singleQuickClarification =
+        clarifications.length == 1 &&
+        !hasUnknown &&
+        !askPayer &&
+        !askParticipants &&
+        questions.isEmpty;
+    final multiConfirm =
+        hasUnknown ||
+        askParticipants ||
+        clarifications.length > 1 ||
+        (clarifications.isNotEmpty && !singleQuickClarification);
     final canSubmitMulti =
         _unknownMappings.isNotEmpty ||
+        _clarificationSelections.isNotEmpty ||
         _followUpParticipants.isNotEmpty ||
         _followUpPayerId != null;
 
@@ -992,6 +1031,43 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                 ),
               ],
             ),
+            for (var idx = 0; idx < clarifications.length; idx++) ...[
+              Text(
+                '• ${clarifications[idx].question}',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onTertiaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (clarifications[idx].options.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final opt in clarifications[idx].options)
+                      if (singleQuickClarification)
+                        ActionChip(
+                          avatar: const Icon(Icons.schedule_outlined, size: 16),
+                          label: Text(opt.label),
+                          onPressed: _aiBusy
+                              ? null
+                              : () => _runParse(followUpAnswer: opt.answer),
+                        )
+                      else
+                        ChoiceChip(
+                          label: Text(opt.label),
+                          selected: _clarificationSelections[idx] == opt.answer,
+                          onSelected: (selected) => setState(() {
+                            if (selected) {
+                              _clarificationSelections[idx] = opt.answer;
+                            } else {
+                              _clarificationSelections.remove(idx);
+                            }
+                          }),
+                        ),
+                  ],
+                ),
+            ],
             for (final q in questions)
               Text(
                 '• $q',
@@ -999,7 +1075,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                   color: colors.onTertiaryContainer,
                 ),
               ),
-            if (hasUnknown) ...[
+            if (hasUnknown)
               for (final name in unknownMembers)
                 Row(
                   spacing: 10,
@@ -1036,7 +1112,6 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                     ),
                   ],
                 ),
-            ],
             if (askParticipants)
               Wrap(
                 spacing: 8,
@@ -1111,6 +1186,9 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                       ? null
                       : () {
                           final parts = <String>[];
+                          for (final ans in _clarificationSelections.values) {
+                            parts.add(ans);
+                          }
                           if (_unknownMappings.isNotEmpty) {
                             final pairs = [
                               for (final entry in _unknownMappings.entries)
@@ -1134,10 +1212,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                               parts.add('付款人：${payer.name}');
                             }
                           }
-                          _runParse(
-                            useAi: true,
-                            followUpAnswer: parts.join('；'),
-                          );
+                          _runParse(followUpAnswer: parts.join('；'));
                         },
                   icon: const Icon(Icons.check, size: 18),
                   label: const Text('确认并重算'),
@@ -1154,10 +1229,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                       label: Text('${m.name}付的'),
                       onPressed: _aiBusy
                           ? null
-                          : () => _runParse(
-                              useAi: true,
-                              followUpAnswer: '付款人是${m.name}',
-                            ),
+                          : () => _runParse(followUpAnswer: '付款人是${m.name}'),
                     ),
                 ],
               ),
@@ -1173,7 +1245,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                     ),
                     onSubmitted: (v) {
                       if (v.trim().isNotEmpty && !_aiBusy) {
-                        _runParse(useAi: true, followUpAnswer: v.trim());
+                        _runParse(followUpAnswer: v.trim());
                       }
                     },
                   ),
@@ -1184,7 +1256,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                       : () {
                           final ans = _followUpCtrl.text.trim();
                           if (ans.isNotEmpty) {
-                            _runParse(useAi: true, followUpAnswer: ans);
+                            _runParse(followUpAnswer: ans);
                           }
                         },
                   child: const Text('补充并重算'),
@@ -1192,6 +1264,30 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPaymentDraftCard(
+    BuildContext context,
+    int index,
+    FlashBillPaymentDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () => _paymentDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: const Icon(Icons.payments_outlined),
+        title: Text(
+          '【标记已付款】${draft.memberName} → ${draft.payerName} ${formatCents(draft.amountCents)}',
+          style: theme.textTheme.titleMedium,
+        ),
+        subtitle: Text(
+          '账单：${draft.billTitle}（${draft.billTimeLabel}）· 原待付 ${formatCents(draft.remainingCents)}',
         ),
       ),
     );
@@ -1205,9 +1301,14 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
   ) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final memberMap = {for (final m in members) m.id: m.name};
     final timeLabel = draft.createdAt == null
         ? '当前时间'
         : _formatDateTime(draft.createdAt!);
+    final participantText = draft.participantIds.isEmpty
+        ? '待选择参与人'
+        : draft.participantIds.map((id) => memberMap[id] ?? '').join('、');
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -1230,7 +1331,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${draft.isGroupOrder ? '【拼单账单】' : '【公共账单】'}${draft.title}',
+                        '【新建账单】${draft.title}',
                         style: theme.textTheme.titleMedium,
                       ),
                       Text(
@@ -1253,82 +1354,226 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                   onChanged: (id) {
                     if (id == null) return;
                     final m = members.firstWhere((e) => e.id == id);
-                    setState(
-                      () => _billDrafts[index] = draft.copyWith(
+                    setState(() {
+                      _billDrafts[index] = draft.copyWith(
                         payerId: m.id,
                         payerName: m.name,
                         payerUnknown: false,
-                      ),
-                    );
+                      );
+                    });
                   },
                 ),
                 IconButton(
-                  tooltip: '微调标题、金额、分摊人与时间',
-                  onPressed: () => _editBillDraftInline(index, members),
-                  icon: const Icon(Icons.edit_outlined, size: 20),
+                  tooltip: '编辑草稿',
+                  onPressed: () => _editBillDraft(context, index, members),
+                  icon: const Icon(Icons.edit_outlined),
                 ),
               ],
             ),
-            if (!draft.isGroupOrder) ...[
-              const Divider(height: 8),
-              if (draft.participantsUnknown && draft.participantIds.isEmpty)
-                Text(
-                  '参与成员：待确认（请在上方勾选参与平摊的室友）',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.error,
-                    fontWeight: FontWeight.w600,
-                  ),
-                )
-              else
-                Text(
-                  '公共平摊 ${formatCents(draft.effectiveSharedCents)}（${[for (final m in members) if (draft.participantIds.contains(m.id)) m.name].join('、')}）',
-                  style: theme.textTheme.bodySmall,
-                ),
-              for (final entry in draft.personalAmounts.entries)
-                Text(
-                  '个人专属：${members.where((m) => m.id == entry.key).firstOrNull?.name ?? '成员'} +${formatCents(entry.value)}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-            ],
-            if (draft.groupBreakdown != null) ...[
-              const Divider(height: 8),
-              for (final share in draft.groupBreakdown!.shares)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${share.memberName}${share.itemName.isEmpty ? '' : ' · ${share.itemName}'}',
+            Padding(
+              padding: const EdgeInsets.only(left: 44),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (draft.effectiveSharedCents > 0)
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '公共平摊 ${formatCents(draft.effectiveSharedCents)}（$participantText）',
                       ),
                     ),
-                    Text(
-                      '原价 ${formatCents(share.originalCents)} → 实付 ${formatCents(share.finalCents)}',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
+                  for (final entry in draft.personalAmounts.entries)
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '${memberMap[entry.key] ?? '成员'} 专属 ${formatCents(entry.value)}',
                       ),
                     ),
-                  ],
-                ),
-            ],
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: () => _showReceiptDialog(
-                  context,
-                  title: draft.title,
-                  payerName: draft.payerName,
-                  breakdown: draft.toReceiptBreakdown(members),
-                  commentary: _result?.commentary,
-                  billTime: draft.createdAt,
-                ),
-                icon: const Icon(Icons.receipt_outlined),
-                label: const Text('生成复古小票'),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSettlementDraftCard(
+    BuildContext context,
+    int index,
+    FlashSettlementDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () => _settlementDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: const Icon(Icons.swap_horiz),
+        title: Text(
+          '【合并结算】${draft.debtorName} → ${draft.payerName} ${formatCents(draft.amountCents)}',
+          style: theme.textTheme.titleMedium,
+        ),
+        subtitle: Text(
+          '涉及 ${draft.expectedByBill.length} 笔账单 · 合计原待付 ${formatCents(draft.totalOwedCents)}',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBillDeleteCard(
+    BuildContext context,
+    int index,
+    FlashBillDeleteDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () => _billDeleteDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: Icon(Icons.delete_outline, color: colors.error),
+        title: Text(
+          '【删除账单】${draft.billTitle}',
+          style: theme.textTheme.titleMedium?.copyWith(color: colors.error),
+        ),
+        subtitle: Text(
+          '${draft.billTimeLabel} · 总额 ${formatCents(draft.totalCents)}',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChoreDraftCard(
+    BuildContext context,
+    int index,
+    FlashChoreActionDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDelete = draft.type == FlashChoreActionType.archiveChore;
+    final (tag, detail) = switch (draft.type) {
+      FlashChoreActionType.completeShift => (
+        '卫生打卡',
+        '标记 ${draft.day ?? ''}「${draft.title}」（${draft.memberName ?? ''}）已完成',
+      ),
+      FlashChoreActionType.reassignShift => (
+        '卫生改派',
+        '${draft.day ?? ''}「${draft.title}」由 ${draft.memberName ?? ''} 改派给 ${draft.toMemberName ?? ''}',
+      ),
+      FlashChoreActionType.swapShifts => (
+        '互换值日',
+        '${draft.day ?? ''} ${draft.memberName ?? ''} 与 ${draft.secondDay ?? ''} ${draft.toMemberName ?? ''} 互换值日',
+      ),
+      FlashChoreActionType.addChore => (
+        '新增排班',
+        '添加卫生任务「${draft.title}」（${(draft.cadence ?? Cadence.weekly).label}）',
+      ),
+      FlashChoreActionType.renameChore => (
+        '重命名排班',
+        '将「${draft.title}」重命名为「${draft.newTitle ?? ''}」',
+      ),
+      FlashChoreActionType.archiveChore => (
+        '删除排班',
+        '停用卫生任务「${draft.title}」（${(draft.cadence ?? Cadence.weekly).label}）并清理未完成排班',
+      ),
+    };
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () => _choreDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: Icon(
+          isDelete ? Icons.delete_outline : Icons.cleaning_services_outlined,
+          color: isDelete ? colors.error : null,
+        ),
+        title: Text(
+          '【$tag】${draft.title}',
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: isDelete ? colors.error : null,
+          ),
+        ),
+        subtitle: Text(detail),
+      ),
+    );
+  }
+
+  Widget _buildSupplyDraftCard(
+    BuildContext context,
+    int index,
+    FlashSupplyActionDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDelete = draft.type == FlashSupplyActionType.deleteSupply;
+    final (tag, detail) = switch (draft.type) {
+      FlashSupplyActionType.addSupply => (
+        '新增物资',
+        '${draft.category} · 数量 ${draft.quantity} · ${draft.status.label}'
+            '${draft.location.isEmpty ? '' : ' · ${draft.location}'}',
+      ),
+      FlashSupplyActionType.updateSupply => (
+        '更新物资',
+        '库存 ${draft.quantity} · ${draft.status.label}'
+            '${draft.location.isEmpty ? '' : ' · ${draft.location}'}',
+      ),
+      FlashSupplyActionType.markOrdered => ('标记采购中', '状态更新为采购中'),
+      FlashSupplyActionType.receiveSupply => (
+        '补货入库',
+        '入库 +${draft.receiveUnits}',
+      ),
+      FlashSupplyActionType.deleteSupply => ('删除物资', '从公共物资清单中移除'),
+    };
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () => _supplyDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: Icon(
+          isDelete ? Icons.delete_outline : Icons.inventory_2_outlined,
+          color: isDelete ? colors.error : null,
+        ),
+        title: Text(
+          '【$tag】${draft.name}',
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: isDelete ? colors.error : null,
+          ),
+        ),
+        subtitle: Text(detail),
+      ),
+    );
+  }
+
+  Widget _buildMatterUpdateCard(
+    BuildContext context,
+    int index,
+    FlashMatterUpdateDraft draft,
+  ) {
+    final theme = Theme.of(context);
+    final changes = <String>[
+      if (draft.targetStatus != null)
+        '${draft.currentStatus.label} → ${draft.targetStatus!.label}',
+      if (draft.archive) '归档',
+    ];
+    return Card(
+      child: CheckboxListTile(
+        value: draft.selected,
+        onChanged: (v) => setState(
+          () =>
+              _matterUpdateDrafts[index] = draft.copyWith(selected: v ?? true),
+        ),
+        secondary: const Icon(Icons.task_alt_outlined),
+        title: Text(
+          '【更新待办】${draft.matterTitle}',
+          style: theme.textTheme.titleMedium,
+        ),
+        subtitle: Text(changes.join(' · ')),
       ),
     );
   }
@@ -1348,499 +1593,17 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
         onChanged: (v) => setState(
           () => _matterDrafts[index] = draft.copyWith(selected: v ?? true),
         ),
-        title: Text('【待办事务】${draft.title}'),
+        secondary: Icon(
+          draft.urgent ? Icons.priority_high_rounded : Icons.event_note_outlined,
+        ),
+        title: Text(
+          '【新建待办】${draft.title}',
+          style: theme.textTheme.titleMedium,
+        ),
         subtitle: Text(
           '负责人：${draft.ownerName ?? '未指定'} · $dueText'
-          '${draft.urgent ? ' · 紧急' : ''}'
           '${draft.note.isEmpty ? '' : ' · ${draft.note}'}',
-          style: theme.textTheme.bodySmall,
         ),
-      ),
-    );
-  }
-
-  Widget _buildGroupOrderTab(BuildContext context, List<Member> members) {
-    final theme = Theme.of(context);
-    final breakdown = _currentGroupBreakdown();
-    final payer = members.firstWhere(
-      (m) => m.id == _groupPayerId,
-      orElse: () => members.first,
-    );
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: panelGap,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 12,
-              children: [
-                Text(
-                  '按菜品原价比例精准摊平满减红包与配送包装费（精确到分）',
-                  style: theme.textTheme.bodySmall,
-                ),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    SizedBox(
-                      width: 220,
-                      child: TextField(
-                        controller: _shopCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '店名 / 拼单标题',
-                          hintText: '例如：老乡鸡拼单',
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 180,
-                      child: DropdownButtonFormField<int>(
-                        initialValue: payer.id,
-                        decoration: const InputDecoration(labelText: '付款人'),
-                        items: [
-                          for (final m in members)
-                            DropdownMenuItem(value: m.id, child: Text(m.name)),
-                        ],
-                        onChanged: (id) {
-                          if (id != null) setState(() => _groupPayerId = id);
-                        },
-                      ),
-                    ),
-                    SizedBox(
-                      width: 160,
-                      child: TextField(
-                        controller: _discountCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: '总满减 / 红包（元）',
-                          prefixText: '-¥ ',
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 160,
-                      child: TextField(
-                        controller: _extraFeeCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: '配送 + 包装费（元）',
-                          prefixText: '+¥ ',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    const Icon(Icons.schedule_outlined, size: 18),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '消费时间：${_formatDateTime(_groupOrderTime)}',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () =>
-                          setState(() => _groupOrderTime = DateTime.now()),
-                      child: const Text('现在'),
-                    ),
-                    TextButton(
-                      onPressed: () async {
-                        final next = await _pickDateTime(_groupOrderTime);
-                        if (next != null) {
-                          setState(() => _groupOrderTime = next);
-                        }
-                      },
-                      child: const Text('修改时间'),
-                    ),
-                  ],
-                ),
-                const Divider(),
-                for (final m in members)
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 84,
-                        child: Text(
-                          m.name,
-                          style: theme.textTheme.titleSmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          controller: _itemCtrls[m.id],
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: '菜品（可选）',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          controller: _priceCtrls[m.id],
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true,
-                          ),
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: '原价（元）',
-                            prefixText: '¥',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
-        ),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10,
-              children: [
-                Text('实时分摊结果', style: theme.textTheme.titleMedium),
-                if (breakdown.shares.isEmpty)
-                  Text(
-                    '在上方填入参与拼单室友的菜品原价，系统将实时计算每人应付金额。',
-                    style: theme.textTheme.bodySmall,
-                  )
-                else ...[
-                  Text(
-                    '原价合计 ${formatCents(breakdown.subtotalCents)}'
-                    '  -  优惠 ${formatCents(breakdown.discountCents)}'
-                    '  +  运费包装 ${formatCents(breakdown.extraFeeCents)}'
-                    '  =  实付 ${formatCents(breakdown.finalTotalCents)}',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Divider(height: 8),
-                  for (final share in breakdown.shares)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${share.memberName}${share.itemName.isEmpty ? '' : '（${share.itemName}）'}',
-                          ),
-                        ),
-                        Text(
-                          '原价 ${formatCents(share.originalCents)}  →  ',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        Text(
-                          formatCents(share.finalCents),
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.end,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: () => _showReceiptDialog(
-                          context,
-                          title: _shopCtrl.text.trim().isEmpty
-                              ? '外卖拼单'
-                              : _shopCtrl.text.trim(),
-                          payerName: payer.name,
-                          breakdown: breakdown,
-                          billTime: _groupOrderTime,
-                        ),
-                        icon: const Icon(Icons.receipt_outlined),
-                        label: const Text('生成复古小票（发群）'),
-                      ),
-                      FilledButton.icon(
-                        onPressed: _saveGroupOrderToLedger,
-                        icon: const Icon(Icons.add_task_outlined),
-                        label: const Text('一键记入账本'),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Future<void> _showReceiptDialog(
-    BuildContext context, {
-    required String title,
-    required String payerName,
-    required GroupOrderBreakdown breakdown,
-    String? commentary,
-    DateTime? billTime,
-  }) async {
-    final boundaryKey = GlobalKey();
-    const dormName = 'DORM 寝室';
-    final now = billTime ?? DateTime.now();
-    final stamp = _formatDateTime(now);
-    final saver = breakdown.biggestSaver;
-    final hasDiscountOrFee =
-        breakdown.discountCents > 0 || breakdown.extraFeeCents > 0;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('寝室账单复古小票'),
-        content: SingleChildScrollView(
-          child: RepaintBoundary(
-            key: boundaryKey,
-            child: Container(
-              width: 320,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFFCF2),
-                border: Border.all(color: const Color(0xFFD6CEB8)),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: DefaultTextStyle(
-                style: const TextStyle(
-                  color: Color(0xFF222222),
-                  fontSize: 13,
-                  height: 1.45,
-                  fontFamilyFallback: ['NotoSansSC'],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text(
-                      '$dormName · 消费小票',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '$title  |  $stamp',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFF666666),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    const Text(
-                      '----------------------------------------',
-                      maxLines: 1,
-                      overflow: TextOverflow.clip,
-                      style: TextStyle(color: Color(0xFF999999)),
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('垫付金主：$payerName'),
-                        Text('共 ${breakdown.shares.length} 人分摊'),
-                      ],
-                    ),
-                    const Text(
-                      '----------------------------------------',
-                      maxLines: 1,
-                      overflow: TextOverflow.clip,
-                      style: TextStyle(color: Color(0xFF999999)),
-                    ),
-                    const SizedBox(height: 4),
-                    for (final share in breakdown.shares)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${share.memberName}${share.itemName.isEmpty ? '' : ' · ${share.itemName}'}',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(
-                                  formatCents(share.finalCents),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                if (share.originalCents != share.finalCents)
-                                  Text(
-                                    '原 ${formatCents(share.originalCents)}',
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      color: Color(0xFF777777),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      '----------------------------------------',
-                      maxLines: 1,
-                      overflow: TextOverflow.clip,
-                      style: TextStyle(color: Color(0xFF999999)),
-                    ),
-                    if (hasDiscountOrFee) ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('原价总计'),
-                          Text(formatCents(breakdown.subtotalCents)),
-                        ],
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('满减/红包优惠'),
-                          Text('-${formatCents(breakdown.discountCents)}'),
-                        ],
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('配送与包装费'),
-                          Text('+${formatCents(breakdown.extraFeeCents)}'),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                    ],
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          '实付总额',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          formatCents(breakdown.finalTotalCents),
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF3ECD8),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (saver != null)
-                            Text(
-                              '★ 本单最会凑单奖：${saver.memberName}（狂省 ${formatCents(-saver.deltaCents)}）',
-                              style: const TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          Text(
-                            commentary != null && commentary.isNotEmpty
-                                ? commentary
-                                : '温馨提示：吃饱喝足别忘给 $payerName 转账，寝室和平从按时结账开始！',
-                            style: const TextStyle(fontSize: 11.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Powered by Dorm · 寝室账单清晰透明',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 10, color: Color(0xFF888888)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('关闭'),
-          ),
-          FilledButton.icon(
-            onPressed: () async {
-              try {
-                final boundary =
-                    boundaryKey.currentContext?.findRenderObject()
-                        as RenderRepaintBoundary?;
-                if (boundary == null) return;
-                final image = await boundary.toImage(pixelRatio: 3.0);
-                final data = await image.toByteData(
-                  format: ui.ImageByteFormat.png,
-                );
-                if (data == null) return;
-                final bytes = data.buffer.asUint8List();
-                final safeName =
-                    'dorm_receipt_${now.millisecondsSinceEpoch}.png';
-                final saved = await saveDocument(
-                  XFile.fromData(bytes, name: safeName, mimeType: 'image/png'),
-                  name: safeName,
-                  extension: 'png',
-                  label: 'PNG 图片',
-                  mimeType: 'image/png',
-                );
-                if (dialogContext.mounted) {
-                  Navigator.of(dialogContext).pop();
-                }
-                if (context.mounted && saved) {
-                  notify(context, '复古小票已保存为 PNG，可直接发微信群');
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  notify(context, errorText(e, fallback: '保存小票图片失败'));
-                }
-              }
-            },
-            icon: const Icon(Icons.download_outlined),
-            label: const Text('保存 PNG 发群'),
-          ),
-        ],
       ),
     );
   }

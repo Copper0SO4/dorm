@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/draw.dart';
-import 'ai_flash_note_page.dart';
 import 'common.dart';
 import 'cards_page.dart';
 import 'tools/draw_card.dart';
@@ -63,20 +62,6 @@ class _ToolsPageState extends State<ToolsPage> {
               ),
             ),
           ),
-          const SizedBox(height: 10),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('AI 闪记 & 外卖拼单'),
-              subtitle: const Text('本地 OCR 识图省 Token · 一句话记账与复古小票'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push<void>(
-                MaterialPageRoute(
-                  builder: (_) => AiFlashNotePage(controller: widget.controller),
-                ),
-              ),
-            ),
-          ),
           const SizedBox(height: sectionGap),
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -88,38 +73,23 @@ class _ToolsPageState extends State<ToolsPage> {
               ),
             ),
           ),
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _panelWidth),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: SegmentedButton<_Tool>(
-                    showSelectedIcon: false,
-                    emptySelectionAllowed: true,
-                    segments: const [
-                      ButtonSegment(value: _Tool.draw, label: Text('抽签')),
-                      ButtonSegment(value: _Tool.teams, label: Text('随机分组')),
-                      ButtonSegment(value: _Tool.roll, label: Text('骰子与硬币')),
-                    ],
-                    selected: _selected == _Tool.bomb ? const {} : {_selected},
-                    onSelectionChanged: (choice) {
-                      if (choice.isNotEmpty) {
-                        setState(() => _selected = choice.single);
-                      }
-                    },
-                  ),
-                ),
-              ),
-              ChoiceChip(
-                label: const Text('数字炸弹'),
-                selected: _selected == _Tool.bomb,
-                onSelected: (_) => setState(() => _selected = _Tool.bomb),
-              ),
-            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentedButton<_Tool>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: _Tool.draw, label: Text('抽签')),
+                ButtonSegment(value: _Tool.teams, label: Text('随机分组')),
+                ButtonSegment(value: _Tool.roll, label: Text('骰子与硬币')),
+                ButtonSegment(value: _Tool.bomb, label: Text('数字炸弹')),
+              ],
+              selected: {_selected},
+              onSelectionChanged: (choice) {
+                if (choice.isNotEmpty) {
+                  setState(() => _selected = choice.single);
+                }
+              },
+            ),
           ),
           const SizedBox(height: panelGap),
           Column(

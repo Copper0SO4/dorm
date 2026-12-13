@@ -57,6 +57,75 @@ enum BotProvider {
   );
 }
 
+class BotConfigPreset {
+  const BotConfigPreset({
+    required this.id,
+    required this.name,
+    required this.provider,
+    required this.baseUrl,
+    required this.model,
+    required this.apiKey,
+    required this.effort,
+    this.modelInfo,
+  });
+
+  final String id;
+  final String name;
+  final BotProvider provider;
+  final String baseUrl;
+  final String model;
+  final String apiKey;
+  final BotEffort effort;
+  final BotModel? modelInfo;
+
+  BotProfile toProfile({required bool enabled}) => BotProfile(
+    enabled: enabled,
+    provider: provider,
+    baseUrl: baseUrl.trim().isEmpty ? provider.defaultBase : baseUrl.trim(),
+    model: model.trim().isEmpty ? provider.defaultModel : model.trim(),
+    effort: effort,
+    apiKey: apiKey.trim(),
+    modelInfo: modelInfo,
+  );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'provider': provider.name,
+    'base': baseUrl,
+    'model': model,
+    'key': apiKey,
+    'effort': effort.name,
+    'metadata': modelInfo?.encode() ?? '',
+  };
+
+  static BotConfigPreset? fromJson(Map<Object?, Object?> map) {
+    final id = map['id'] is String ? (map['id'] as String).trim() : '';
+    if (id.isEmpty) return null;
+    final provider = BotProvider.parse(
+      map['provider'] is String ? map['provider'] as String : '',
+    );
+    final rawName = map['name'] is String ? (map['name'] as String).trim() : '';
+    final base = map['base'] is String ? (map['base'] as String).trim() : '';
+    final model = map['model'] is String ? (map['model'] as String).trim() : '';
+    final key = map['key'] is String ? (map['key'] as String).trim() : '';
+    final rawEffort = map['effort'] is String ? map['effort'] as String : '';
+    final rawMeta = map['metadata'] is String ? map['metadata'] as String : '';
+    final activeModel = model.isEmpty ? provider.defaultModel : model;
+    final metadata = BotModel.decode(rawMeta);
+    return BotConfigPreset(
+      id: id,
+      name: rawName.isEmpty ? provider.label : rawName,
+      provider: provider,
+      baseUrl: base.isEmpty ? provider.defaultBase : base,
+      model: activeModel,
+      apiKey: key,
+      effort: BotEffort.fromWire(rawEffort) ?? provider.defaultEffort,
+      modelInfo: metadata?.id == activeModel ? metadata : null,
+    );
+  }
+}
+
 class BotProfile {
   const BotProfile({
     required this.enabled,
@@ -66,15 +135,140 @@ class BotProfile {
     required this.effort,
     required this.apiKey,
     this.modelInfo,
+    this.presetName,
   });
 
   factory BotProfile.fromPreferences(DormPreferences preferences) {
+    final (presets, activeId) = loadPresets(preferences);
+    final active = presets.where((p) => p.id == activeId).firstOrNull;
+    if (active != null && _hasExplicitPresets(preferences)) {
+      return BotProfile(
+        enabled: preferences.botApiEnabled,
+        provider: active.provider,
+        baseUrl: active.baseUrl,
+        model: active.model,
+        effort: active.effort,
+        apiKey: active.apiKey,
+        modelInfo: active.modelInfo,
+        presetName: active.name,
+      );
+    }
     final provider = BotProvider.parse(preferences.botProvider);
     return BotProfile.forProvider(
       preferences,
       provider,
       enabledOverride: preferences.botApiEnabled,
     );
+  }
+
+  static bool _hasExplicitPresets(DormPreferences preferences) {
+    final raw = preferences.botProviderConfigs.trim();
+    if (raw.isEmpty) return false;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map && decoded['__presets'] is List;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static (List<BotConfigPreset>, String) loadPresets(
+    DormPreferences preferences,
+  ) {
+    final raw = preferences.botProviderConfigs.trim();
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['__presets'] is List) {
+          final loaded = <BotConfigPreset>[];
+          for (final item in decoded['__presets'] as List) {
+            if (item is Map) {
+              final preset = BotConfigPreset.fromJson(item);
+              if (preset != null) loaded.add(preset);
+            }
+          }
+          if (loaded.isNotEmpty) {
+            final savedActive = decoded['__active_preset'] is String
+                ? decoded['__active_preset'] as String
+                : '';
+            final activeId = loaded.any((p) => p.id == savedActive)
+                ? savedActive
+                : loaded.first.id;
+            return (loaded, activeId);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Migrate existing per-provider configs into presets cleanly.
+    final currentProvider = BotProvider.parse(preferences.botProvider);
+    final migrated = <BotConfigPreset>[];
+    for (final provider in BotProvider.values) {
+      final prof = BotProfile.forProvider(preferences, provider);
+      if (provider == currentProvider || prof.apiKey.isNotEmpty) {
+        migrated.add(
+          BotConfigPreset(
+            id: 'preset_${provider.name}',
+            name: provider.label,
+            provider: provider,
+            baseUrl: prof.baseUrl,
+            model: prof.model,
+            apiKey: prof.apiKey,
+            effort: prof.effectiveEffort,
+            modelInfo: prof.modelInfo,
+          ),
+        );
+      }
+    }
+    if (migrated.isEmpty) {
+      final prof = BotProfile.forProvider(preferences, currentProvider);
+      migrated.add(
+        BotConfigPreset(
+          id: 'preset_${currentProvider.name}',
+          name: currentProvider.label,
+          provider: currentProvider,
+          baseUrl: prof.baseUrl,
+          model: prof.model,
+          apiKey: prof.apiKey,
+          effort: prof.effectiveEffort,
+          modelInfo: prof.modelInfo,
+        ),
+      );
+    }
+    final activeId = migrated
+        .firstWhere(
+          (p) => p.provider == currentProvider,
+          orElse: () => migrated.first,
+        )
+        .id;
+    return (migrated, activeId);
+  }
+
+  static String encodePresets(List<BotConfigPreset> presets, String activeId) {
+    final map = <String, Object?>{};
+    // Keep per-provider slots populated for backward compatibility.
+    for (final preset in presets) {
+      map[preset.provider.name] = {
+        'base': preset.baseUrl,
+        'model': preset.model,
+        'key': preset.apiKey,
+        'effort': preset.effort.name,
+        'metadata': preset.modelInfo?.encode() ?? '',
+      };
+    }
+    final active = presets.where((p) => p.id == activeId).firstOrNull;
+    if (active != null) {
+      map[active.provider.name] = {
+        'base': active.baseUrl,
+        'model': active.model,
+        'key': active.apiKey,
+        'effort': active.effort.name,
+        'metadata': active.modelInfo?.encode() ?? '',
+      };
+    }
+    map['__active_preset'] = activeId;
+    map['__presets'] = [for (final p in presets) p.toJson()];
+    return jsonEncode(map);
   }
 
   factory BotProfile.forProvider(
@@ -136,6 +330,10 @@ class BotProfile {
   final BotEffort effort;
   final String apiKey;
   final BotModel? modelInfo;
+  final String? presetName;
+
+  String get displayLabel =>
+      presetName != null && presetName!.isNotEmpty ? presetName! : provider.label;
 
   BotThinking get thinkingStyle =>
       modelInfo?.thinking ??

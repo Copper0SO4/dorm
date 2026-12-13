@@ -67,6 +67,7 @@ void main() {
     final fields = find.byType(TextFormField);
     await tester.enterText(fields.at(0), '同步期间新增');
     await tester.enterText(fields.at(1), '5');
+    await tester.tap(find.text('全选'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('写入总账'));
     await tester.pumpAndSettle();

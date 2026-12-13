@@ -1,14 +1,19 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_identity.dart';
+import '../data/cloud_sync.dart';
 import '../domain/models.dart';
 import '../domain/preferences.dart';
+import 'ai_flash_note_page.dart';
 import 'chores_page.dart';
 import 'common.dart';
 import 'ledger_page.dart';
 import 'me_page.dart';
 import 'matters_page.dart';
+import 'members_dialog.dart';
 import 'settings_page.dart';
 import 'supplies_page.dart';
 import 'tools_page.dart';
@@ -142,7 +147,7 @@ class DormApp extends StatefulWidget {
   State<DormApp> createState() => _DormAppState();
 }
 
-class _DormAppState extends State<DormApp> {
+class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
   late final _mode = ValueNotifier(widget.controller.repository.appearanceMode);
   late var _palette = widget.controller.repository.preferences.themePalette;
   late var _eink = widget.controller.repository.preferences.einkMode;
@@ -150,8 +155,16 @@ class _DormAppState extends State<DormApp> {
   late StartupPage _selected =
       widget.controller.repository.preferences.startupPage;
   final _storage = PageStorageBucket();
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  bool _exitDialogOpen = false;
 
   static const _destinations = [
+    (
+      page: StartupPage.ai,
+      short: 'AI',
+      icon: Icons.auto_awesome_outlined,
+      selected: Icons.auto_awesome_rounded,
+    ),
     (
       page: StartupPage.ledger,
       short: '账本',
@@ -206,6 +219,7 @@ class _DormAppState extends State<DormApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_syncAppearance);
   }
 
@@ -221,15 +235,42 @@ class _DormAppState extends State<DormApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     widget.controller.removeListener(_syncAppearance);
     _mode.dispose();
     super.dispose();
   }
 
   @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    final cloud = widget.controller.cloud;
+    if (cloud == null || !cloud.hasPendingWork) {
+      return AppExitResponse.exit;
+    }
+    if (_exitDialogOpen) return AppExitResponse.cancel;
+    final dialogContext = _navigatorKey.currentContext;
+    if (dialogContext == null || !dialogContext.mounted) {
+      return AppExitResponse.exit;
+    }
+    _exitDialogOpen = true;
+    try {
+      final decision = await showDialog<String>(
+        context: dialogContext,
+        barrierDismissible: false,
+        builder: (context) => _ExitSyncDialog(cloud: cloud),
+      );
+      if (decision == 'exit') return AppExitResponse.exit;
+      return AppExitResponse.cancel;
+    } finally {
+      _exitDialogOpen = false;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) => ValueListenableBuilder<AppearanceMode>(
     valueListenable: _mode,
     builder: (context, mode, _) => MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: dormFullName,
       theme: dormTheme(Brightness.light, palette: _palette, eink: _eink),
@@ -352,6 +393,7 @@ class _DormAppState extends State<DormApp> {
           final page = PageStorage(
             bucket: _storage,
             child: switch (_selected) {
+              StartupPage.ai => AiFlashNotePage(controller: widget.controller),
               StartupPage.ledger => LedgerPage(controller: widget.controller),
               StartupPage.chores => ChoresPage(controller: widget.controller),
               StartupPage.supplies => SuppliesPage(
@@ -388,6 +430,11 @@ class _DormAppState extends State<DormApp> {
                 control: true,
               ): () =>
                   setState(() => _selected = _destinations[4].page),
+              const SingleActivator(
+                LogicalKeyboardKey.digit6,
+                control: true,
+              ): () =>
+                  setState(() => _selected = _destinations[5].page),
             },
             child: Scaffold(
               appBar: AppBar(
@@ -402,6 +449,18 @@ class _DormAppState extends State<DormApp> {
                         ),
                 ),
                 actions: [
+                  if (desktop)
+                    TextButton.icon(
+                      onPressed: () => showMembers(context, widget.controller),
+                      icon: const Icon(Icons.groups_outlined),
+                      label: const Text('成员'),
+                    )
+                  else
+                    IconButton(
+                      tooltip: '寝室成员',
+                      icon: const Icon(Icons.groups_outlined),
+                      onPressed: () => showMembers(context, widget.controller),
+                    ),
                   if (desktop)
                     TextButton.icon(
                       onPressed: () => _showMe(context),
@@ -524,6 +583,79 @@ class _Brand extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _ExitSyncDialog extends StatefulWidget {
+  const _ExitSyncDialog({required this.cloud});
+
+  final CloudSync cloud;
+
+  @override
+  State<_ExitSyncDialog> createState() => _ExitSyncDialogState();
+}
+
+class _ExitSyncDialogState extends State<_ExitSyncDialog> {
+  bool _waiting = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.cloud,
+      builder: (context, _) {
+        final pending = widget.cloud.hasPendingWork;
+        if (!pending && !_waiting) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) Navigator.of(context).pop('exit');
+          });
+        }
+        return AlertDialog(
+          title: const Text('云同步尚未完成'),
+          content: Row(
+            spacing: 12,
+            children: [
+              if (pending || _waiting)
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                ),
+              Expanded(
+                child: Text(
+                  _waiting
+                      ? '正在等待云同步完成，完成后将自动退出…'
+                      : '当前仍有数据正在同步到云端，直接退出可能导致本次修改未上传。',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: _waiting
+                  ? null
+                  : () => Navigator.of(context).pop('cancel'),
+              child: const Text('取消'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop('exit'),
+              child: const Text('仍要退出'),
+            ),
+            FilledButton(
+              onPressed: _waiting
+                  ? null
+                  : () async {
+                      setState(() => _waiting = true);
+                      await widget.cloud.flush();
+                      if (context.mounted) {
+                        Navigator.of(context).pop('exit');
+                      }
+                    },
+              child: Text(_waiting ? '同步中…' : '等待完成并退出'),
+            ),
+          ],
+        );
+      },
     );
   }
 }

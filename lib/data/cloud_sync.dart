@@ -45,6 +45,8 @@ class CloudSync extends ChangeNotifier {
 
   CloudSettings? get settings => _store.settings;
   bool get busy => _busy;
+  bool get hasPendingWork =>
+      settings != null && (_busy || _repeat || (_debounce?.isActive ?? false));
   String? get error => _error;
   CloudConflict? get conflict => _conflict;
   DateTime? get lastSynced => _lastSynced;
@@ -221,6 +223,7 @@ class CloudSync extends ChangeNotifier {
     if (_disposed || settings == null) return;
     if (_busy) {
       _repeat = true;
+      notifyListeners();
       return;
     }
     _debounce?.cancel();
@@ -228,6 +231,44 @@ class CloudSync extends ChangeNotifier {
       const Duration(milliseconds: 450),
       () => unawaited(sync()),
     );
+    notifyListeners();
+  }
+
+  /// Flushes any pending debounced sync and waits for active sync rounds to finish.
+  Future<void> flush() async {
+    if (_disposed || settings == null) return;
+    if (_debounce?.isActive ?? false) {
+      _debounce?.cancel();
+      if (!_busy) {
+        await sync();
+      } else {
+        _repeat = true;
+      }
+    }
+    while (!_disposed && hasPendingWork) {
+      final completer = Completer<void>();
+      void listener() {
+        if (!hasPendingWork && !completer.isCompleted) {
+          completer.complete();
+        }
+      }
+
+      addListener(listener);
+      try {
+        if (!hasPendingWork) break;
+        if (!_busy) {
+          await sync();
+        } else {
+          await completer.future.timeout(
+            const Duration(seconds: 20),
+            onTimeout: () {},
+          );
+          break;
+        }
+      } finally {
+        removeListener(listener);
+      }
+    }
   }
 
   Future<void> sync() async {

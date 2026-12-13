@@ -6,7 +6,6 @@ import '../domain/ledger.dart';
 import '../domain/ledger_export.dart';
 import '../domain/models.dart';
 import '../domain/preferences.dart';
-import 'ai_flash_note_page.dart';
 import 'common.dart';
 import 'data_exports.dart';
 import 'members_dialog.dart';
@@ -149,39 +148,6 @@ class _LedgerPageState extends State<LedgerPage> {
             '公共账本',
             '查看公共费用、个人费用和转账进度。',
             actions: [
-              if (haveMembers)
-                OutlinedButton.icon(
-                  onPressed: () => showMembers(context, controller),
-                  icon: const Icon(Icons.group_outlined),
-                  label: const Text('寝室成员'),
-                ),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => SettlementPage(controller: controller),
-                  ),
-                ),
-                icon: const Icon(Icons.swap_horiz),
-                label: const Text('结算中心'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => SpendingPage(controller: controller),
-                  ),
-                ),
-                icon: const Icon(Icons.bar_chart_outlined),
-                label: const Text('月度分析'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => AiFlashNotePage(controller: controller),
-                  ),
-                ),
-                icon: const Icon(Icons.auto_awesome_outlined),
-                label: const Text('AI 闪记 / 拼单'),
-              ),
               FilledButton.icon(
                 onPressed: () => editBill(context, controller),
                 icon: Icon(haveMembers ? Icons.add : Icons.person_add_alt_1),
@@ -196,17 +162,47 @@ class _LedgerPageState extends State<LedgerPage> {
           ),
           Padding(
             padding: const EdgeInsets.only(top: sectionGap, bottom: panelGap),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('账单历史')),
-                  ButtonSegment(value: true, label: Text('成员汇总')),
-                ],
-                selected: {_showBalances},
-                onSelectionChanged: (selection) =>
-                    setState(() => _showBalances = selection.single),
-              ),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('账单历史')),
+                    ButtonSegment(value: true, label: Text('成员汇总')),
+                  ],
+                  selected: {_showBalances},
+                  onSelectionChanged: (selection) =>
+                      setState(() => _showBalances = selection.single),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              SettlementPage(controller: controller),
+                        ),
+                      ),
+                      icon: const Icon(Icons.swap_horiz, size: 18),
+                      label: const Text('结算中心'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => SpendingPage(controller: controller),
+                        ),
+                      ),
+                      icon: const Icon(Icons.bar_chart_outlined, size: 18),
+                      label: const Text('月度分析'),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
           if (_showBalances)

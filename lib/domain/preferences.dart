@@ -14,6 +14,7 @@ double clampUiScale(double value) {
 }
 
 enum StartupPage {
+  ai('AI 助手'),
   ledger('公共账本'),
   chores('卫生排班'),
   supplies('公共物资'),

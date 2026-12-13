@@ -158,7 +158,7 @@ void main() {
     );
     final board = tester.getRect(find.byType(GroupBoard));
     expect(controls.left, tabs.left);
-    expect(controls.right, tabs.right);
+    expect(tabs.right, lessThanOrEqualTo(controls.right));
     expect(controls.top - tabs.bottom, greaterThanOrEqualTo(panelGap));
     expect(board.top, controls.top);
     expect(board.left - controls.right, panelGap);

@@ -93,10 +93,16 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
         _SqliteCloudStore.addSyncIds(_db, 'audit_entries');
       }
       if (version < 8) {
-        _db.execute(
-          "ALTER TABLE members ADD COLUMN aliases TEXT NOT NULL DEFAULT '' "
-          'CHECK(length(aliases) <= 200)',
-        );
+        final memberCols = _db
+            .select('PRAGMA table_info(members)')
+            .map((row) => row['name'] as String)
+            .toSet();
+        if (!memberCols.contains('aliases')) {
+          _db.execute(
+            "ALTER TABLE members ADD COLUMN aliases TEXT NOT NULL DEFAULT '' "
+            'CHECK(length(aliases) <= 200)',
+          );
+        }
       }
       _db.execute(
         'CREATE TABLE IF NOT EXISTS local_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT',
@@ -1153,7 +1159,7 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
       copy.execute('PRAGMA secure_delete = ON');
       copy.execute('DELETE FROM cloud_settings');
       copy.execute(
-        "DELETE FROM local_preferences WHERE key IN ('botApiKey', 'botApiEnabled')",
+        "DELETE FROM local_preferences WHERE key IN ('botApiKey', 'botApiEnabled', 'botProviderConfigs')",
       );
       copy.execute('VACUUM');
     } finally {
