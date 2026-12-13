@@ -511,6 +511,8 @@ void main() {
     await tester.enterText(fields.at(0), '宿舍饮用水');
     await tester.enterText(fields.at(1), '10.01');
     await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('写入总账'));
     await tester.pumpAndSettle();
     expect(repo.bills().single.outstanding, 500);
@@ -554,6 +556,8 @@ void main() {
     await tester.tap(find.byType(DropdownButtonFormField<int>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('丙').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选'));
     await tester.pumpAndSettle();
     final addPersonal = find.text('添加个人费用');
     await tester.ensureVisible(addPersonal);

@@ -16,6 +16,7 @@ abstract interface class DormRepository {
     int? id,
     String? avatar,
     bool clearAvatar = false,
+    String? aliases,
     String? expectedIdentityCode,
   });
   void setMemberActive(int id, bool active);

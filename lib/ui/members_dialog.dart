@@ -61,7 +61,14 @@ Future<bool?> showMembers(
                           avatar: member.avatar,
                         ),
                         title: Text(member.name),
-                        subtitle: member.active ? null : const Text('已停用'),
+                        subtitle: () {
+                          final parts = [
+                            if (!member.active) '已停用',
+                            if (member.aliases.isNotEmpty)
+                              '别名：${formatAliases(member.aliases)}',
+                          ];
+                          return parts.isEmpty ? null : Text(parts.join(' · '));
+                        }(),
                         trailing: PopupMenuButton<String>(
                           tooltip: '成员操作',
                           onSelected: (action) async {
@@ -152,6 +159,7 @@ Future<void> editMember(
   Member? member,
 ) async {
   var name = member?.name ?? '';
+  var aliases = member == null ? '' : formatAliases(member.aliases);
   var avatar = member?.avatar;
   var avatarChanged = false;
   var picking = false;
@@ -220,6 +228,16 @@ Future<void> editMember(
             limit: 40,
             autofocus: true,
           ),
+          TextFormField(
+            initialValue: aliases,
+            maxLength: 200,
+            onChanged: (value) => aliases = value,
+            decoration: const InputDecoration(
+              labelText: '别名 / 昵称（选填）',
+              hintText: '多个别名用逗号或顿号分隔，如：老张、张总',
+              counterText: '',
+            ),
+          ),
         ]),
       ),
       onSave: () {
@@ -231,6 +249,7 @@ Future<void> editMember(
             expectedIdentityCode: member?.identityCode,
             avatar: avatarChanged ? avatar : null,
             clearAvatar: avatarChanged && avatar == null,
+            aliases: aliases,
           ),
         );
       },

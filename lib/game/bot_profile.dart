@@ -32,6 +32,12 @@ enum BotProvider {
     'https://api.anthropic.com',
     'claude-sonnet-5-5',
     BotEffort.low,
+  ),
+  gemini(
+    'Google AI Studio',
+    'https://generativelanguage.googleapis.com/v1beta/openai',
+    'gemini-2.5-flash',
+    BotEffort.low,
   );
 
   const BotProvider(
@@ -64,8 +70,33 @@ class BotProfile {
 
   factory BotProfile.fromPreferences(DormPreferences preferences) {
     final provider = BotProvider.parse(preferences.botProvider);
-    final base = preferences.botApiBase.trim();
-    final model = preferences.botApiModel.trim();
+    return BotProfile.forProvider(
+      preferences,
+      provider,
+      enabledOverride: preferences.botApiEnabled,
+    );
+  }
+
+  factory BotProfile.forProvider(
+    DormPreferences preferences,
+    BotProvider provider, {
+    bool? enabledOverride,
+  }) {
+    final savedMap = preferences.decodedProviderConfigs()[provider.name];
+    final isCurrent = BotProvider.parse(preferences.botProvider) == provider;
+    final base = (savedMap?['base'] ?? (isCurrent ? preferences.botApiBase : ''))
+        .trim();
+    final model =
+        (savedMap?['model'] ?? (isCurrent ? preferences.botApiModel : ''))
+            .trim();
+    final rawEffort =
+        savedMap?['effort'] ?? (isCurrent ? preferences.botEffort : '');
+    final rawKey =
+        (savedMap?['key'] ?? (isCurrent ? preferences.botApiKey : '')).trim();
+    final rawMeta =
+        savedMap?['metadata'] ??
+        (isCurrent ? preferences.botModelMetadata : '');
+
     final baseUrl = base.isEmpty ? provider.defaultBase : base;
     final officialHost = Uri.tryParse(baseUrl)?.host;
     final retiredDeepSeekModel =
@@ -86,16 +117,15 @@ class BotProfile {
     final activeModel = model.isEmpty || retiredDeepSeekModel || oldClaude
         ? provider.defaultModel
         : model;
-    final metadata = BotModel.decode(preferences.botModelMetadata);
+    final metadata = BotModel.decode(rawMeta);
     return BotProfile(
-      enabled: preferences.botApiEnabled,
+      enabled: enabledOverride ?? preferences.botApiEnabled,
       provider: provider,
       baseUrl: baseUrl,
       model: activeModel,
-      effort:
-          BotEffort.fromWire(preferences.botEffort) ?? provider.defaultEffort,
+      effort: BotEffort.fromWire(rawEffort) ?? provider.defaultEffort,
       modelInfo: metadata?.id == activeModel ? metadata : null,
-      apiKey: preferences.botApiKey.trim(),
+      apiKey: rawKey,
     );
   }
 
@@ -165,6 +195,12 @@ class BotProfile {
           BotEffort.xhigh,
           BotEffort.max,
         ],
+      BotProvider.gemini => const [
+        BotEffort.off,
+        BotEffort.low,
+        BotEffort.medium,
+        BotEffort.high,
+      ],
       BotProvider.openai => const [
         BotEffort.off,
         BotEffort.minimal,
@@ -352,6 +388,10 @@ Uri botEndpoint(BotProfile profile) {
       profile.provider == BotProvider.openai &&
       base.host == 'api.openai.com') {
     segments.add('v1');
+  } else if (segments.isEmpty &&
+      profile.provider == BotProvider.gemini &&
+      base.host == 'generativelanguage.googleapis.com') {
+    segments.addAll(['v1beta', 'openai']);
   }
   if (profile.provider == BotProvider.anthropic) {
     if (segments.lastOrNull != 'messages') {

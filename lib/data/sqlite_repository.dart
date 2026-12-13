@@ -36,7 +36,7 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
   @override
   late final String deviceCode = _installationCode(_path);
 
-  static const _currentSchemaVersion = 7;
+  static const _currentSchemaVersion = 8;
 
   int get _schemaVersion =>
       _db.select('PRAGMA user_version').single['user_version'] as int;
@@ -91,6 +91,12 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
         }
         _SqliteCloudStore.addSyncIds(_db, 'identity_claims');
         _SqliteCloudStore.addSyncIds(_db, 'audit_entries');
+      }
+      if (version < 8) {
+        _db.execute(
+          "ALTER TABLE members ADD COLUMN aliases TEXT NOT NULL DEFAULT '' "
+          'CHECK(length(aliases) <= 200)',
+        );
       }
       _db.execute(
         'CREATE TABLE IF NOT EXISTS local_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT',
@@ -154,6 +160,7 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
         identityCode: row['sync_id'] as String,
         avatar: row['avatar'] as String?,
         deviceCode: row['device_code'] as String?,
+        aliases: parseAliases((row['aliases'] as String?) ?? ''),
       ),
   ];
 
@@ -163,10 +170,17 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
     int? id,
     String? avatar,
     bool clearAvatar = false,
+    String? aliases,
     String? expectedIdentityCode,
   }) {
     if (avatar != null) decodeAvatar(avatar);
     final cleaned = _required(name, '成员姓名', 40);
+    final normalizedAliases = aliases == null
+        ? null
+        : formatAliases(parseAliases(aliases));
+    if (normalizedAliases != null && normalizedAliases.length > 200) {
+      throw const InputException('别名总长度不能超过 200 个字符');
+    }
     _transaction(() {
       final duplicates = _db.select(
         'SELECT id FROM members WHERE name = ? AND id <> ?',
@@ -174,9 +188,10 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
       );
       if (duplicates.isNotEmpty) throw const InputException('这个成员姓名已存在');
       if (id == null) {
-        _db.execute('INSERT INTO members (name,avatar) VALUES (?,?)', [
+        _db.execute('INSERT INTO members (name,avatar,aliases) VALUES (?,?,?)', [
           cleaned,
           avatar,
+          normalizedAliases ?? '',
         ]);
         _audit(
           AuditTarget.member,
@@ -186,7 +201,7 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
         );
       } else {
         final old = _requireRow(
-          'SELECT name,avatar,sync_id FROM members WHERE id=?',
+          'SELECT name,avatar,aliases,sync_id FROM members WHERE id=?',
           [id],
           '成员不存在',
         );
@@ -195,15 +210,20 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
           throw const InputException('成员记录已变化，请重新打开后编辑');
         }
         final nextAvatar = clearAvatar ? null : avatar ?? old['avatar'];
+        final oldAliases = (old['aliases'] as String?) ?? '';
+        final nextAliases = normalizedAliases ?? oldAliases;
         final changes = [
           if (old['name'] != cleaned) '姓名 ${old['name']} → $cleaned',
           if (old['avatar'] != nextAvatar)
             (nextAvatar == null ? '恢复默认头像' : '更换头像'),
+          if (oldAliases != nextAliases)
+            (nextAliases.isEmpty ? '清空别名' : '别名 $nextAliases'),
         ];
         if (changes.isEmpty) return;
-        _db.execute('UPDATE members SET name=?,avatar=? WHERE id=?', [
+        _db.execute('UPDATE members SET name=?,avatar=?,aliases=? WHERE id=?', [
           cleaned,
           nextAvatar,
+          nextAliases,
           id,
         ]);
         _audit(AuditTarget.member, id, AuditAction.update, changes.join(' · '));
@@ -454,7 +474,7 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
           title,
           allocation.total,
           draft.payerId,
-          _timestamp(),
+          draft.createdAt?.toUtc().toIso8601String() ?? _timestamp(),
           supplyId,
           supply?['name'],
         ],
@@ -541,9 +561,13 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
           oldShared != draft.sharedAmount ||
           changedParticipants ||
           changedPersonal;
+      final nextCreatedAt = draft.createdAt?.toUtc().toIso8601String();
+      final changedTime =
+          nextCreatedAt != null && nextCreatedAt != old.createdAt;
       final changes = [
         if (old.title != title) '名称 ${old.title} → $title',
         if (changedPayer) '调整付款人',
+        if (changedTime) '调整消费时间',
         if (oldShared != draft.sharedAmount)
           '公共费用 ${formatCents(oldShared)} → ${formatCents(draft.sharedAmount)}',
         if (changedParticipants) '调整公共费用参与成员',
@@ -582,8 +606,15 @@ class SqliteDormRepository with _SqliteIdentity implements DormRepository {
         }
       }
       _db.execute(
-        'UPDATE bills SET title=?,total=?,payer_id=?,edit_version=? WHERE id=?',
-        [title, allocation.total, draft.payerId, newIdentityCode(), id],
+        'UPDATE bills SET title=?,total=?,payer_id=?,created_at=?,edit_version=? WHERE id=?',
+        [
+          title,
+          allocation.total,
+          draft.payerId,
+          changedTime ? nextCreatedAt : old.createdAt,
+          newIdentityCode(),
+          id,
+        ],
       );
       _audit(
         AuditTarget.bill,

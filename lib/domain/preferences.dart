@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'ledger.dart';
 import 'party_tools.dart';
 
@@ -68,7 +70,7 @@ class DormPreferences {
   const DormPreferences({
     this.startupPage = StartupPage.ledger,
     this.ledgerFilter = LedgerFilter.all,
-    this.selectAllParticipants = true,
+    this.selectAllParticipants = false,
     this.monthlyBudget = 0,
     this.stockAlerts = true,
     this.stockThreshold = 1,
@@ -85,6 +87,7 @@ class DormPreferences {
     this.botEffort = 'low',
     this.botApiKey = '',
     this.botModelMetadata = '',
+    this.botProviderConfigs = '',
   });
 
   factory DormPreferences.fromValues(Map<String, String> values) {
@@ -100,7 +103,7 @@ class DormPreferences {
         values['ledgerFilter'],
         LedgerFilter.all,
       ),
-      selectAllParticipants: values['selectAllParticipants'] != 'false',
+      selectAllParticipants: values['selectAllParticipants'] == 'true',
       monthlyBudget: _readInt(values['monthlyBudget'], maxAmountCents, 0),
       stockAlerts: values['stockAlerts'] != 'false',
       stockThreshold: _readInt(values['stockThreshold'], maxStockQuantity, 1),
@@ -125,6 +128,7 @@ class DormPreferences {
       botEffort: _botToken(values['botEffort'], 'low'),
       botApiKey: _botToken(values['botApiKey'], ''),
       botModelMetadata: values['botModelMetadata'] ?? '',
+      botProviderConfigs: values['botProviderConfigs'] ?? '',
     );
   }
 
@@ -147,6 +151,33 @@ class DormPreferences {
   final String botEffort;
   final String botApiKey;
   final String botModelMetadata;
+  final String botProviderConfigs;
+
+  Map<String, Map<String, String>> decodedProviderConfigs() {
+    if (botProviderConfigs.trim().isEmpty) return {};
+    try {
+      final raw = jsonDecode(botProviderConfigs);
+      if (raw is! Map) return {};
+      final result = <String, Map<String, String>>{};
+      for (final entry in raw.entries) {
+        if (entry.key is! String || entry.value is! Map) continue;
+        final inner = <String, String>{};
+        for (final kv in (entry.value as Map).entries) {
+          if (kv.key is String && kv.value is String) {
+            inner[kv.key as String] = kv.value as String;
+          }
+        }
+        result[entry.key as String] = inner;
+      }
+      return result;
+    } on FormatException {
+      return {};
+    }
+  }
+
+  static String encodeProviderConfigs(
+    Map<String, Map<String, String>> configs,
+  ) => jsonEncode(configs);
 
   DormPreferences copyWith({
     StartupPage? startupPage,
@@ -168,6 +199,7 @@ class DormPreferences {
     String? botEffort,
     String? botApiKey,
     String? botModelMetadata,
+    String? botProviderConfigs,
   }) => DormPreferences(
     startupPage: startupPage ?? this.startupPage,
     ledgerFilter: ledgerFilter ?? this.ledgerFilter,
@@ -188,6 +220,7 @@ class DormPreferences {
     botEffort: botEffort ?? this.botEffort,
     botApiKey: botApiKey ?? this.botApiKey,
     botModelMetadata: botModelMetadata ?? this.botModelMetadata,
+    botProviderConfigs: botProviderConfigs ?? this.botProviderConfigs,
   );
 
   Map<String, String> toValues() => {
@@ -210,6 +243,7 @@ class DormPreferences {
     'botEffort': botEffort,
     'botApiKey': botApiKey,
     'botModelMetadata': botModelMetadata,
+    'botProviderConfigs': botProviderConfigs,
   };
 }
 

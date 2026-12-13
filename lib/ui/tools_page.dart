@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/draw.dart';
+import 'ai_flash_note_page.dart';
 import 'common.dart';
 import 'cards_page.dart';
 import 'tools/draw_card.dart';
@@ -58,6 +59,20 @@ class _ToolsPageState extends State<ToolsPage> {
               onTap: () => Navigator.of(context).push<void>(
                 MaterialPageRoute(
                   builder: (_) => CardsPage(controller: widget.controller),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('AI 闪记 & 外卖拼单'),
+              subtitle: const Text('本地 OCR 识图省 Token · 一句话记账与复古小票'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => AiFlashNotePage(controller: widget.controller),
                 ),
               ),
             ),

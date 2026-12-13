@@ -204,7 +204,7 @@ class _CardsPageState extends State<CardsPage> {
           view: view,
           share: _share,
           onBotApi: () async {
-            await showBotApiDialog(context, widget.controller);
+            await showBotApiDialog(context, widget.controller, forCards: true);
             session.rooms.syncCapabilities();
           },
         );
@@ -260,7 +260,7 @@ class _CardsPageState extends State<CardsPage> {
                         ),
                         OutlinedButton.icon(
                           onPressed: () =>
-                              showBotApiDialog(context, widget.controller),
+                              showBotApiDialog(context, widget.controller, forCards: true),
                           icon: const Icon(Icons.smart_toy_outlined),
                           label: const Text('电脑 API'),
                         ),

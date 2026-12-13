@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../domain/preferences.dart';
 import '../game/bot_api.dart';
 import '../game/bot_profile.dart';
 import 'common.dart';
@@ -8,38 +9,89 @@ Future<void> showBotApiDialog(
   BuildContext context,
   DormController controller, {
   BotApiSettings api = const BotApiSettings(),
+  bool forCards = false,
 }) => showDialog<void>(
   context: context,
-  builder: (_) => _BotApiDialog(controller: controller, api: api),
+  builder: (_) =>
+      _BotApiDialog(controller: controller, api: api, forCards: forCards),
 );
 
 class _BotApiDialog extends StatefulWidget {
-  const _BotApiDialog({required this.controller, required this.api});
+  const _BotApiDialog({
+    required this.controller,
+    required this.api,
+    this.forCards = false,
+  });
 
   final DormController controller;
   final BotApiSettings api;
+  final bool forCards;
 
   @override
   State<_BotApiDialog> createState() => _BotApiDialogState();
 }
 
+class _ProviderDraft {
+  _ProviderDraft({
+    required this.baseUrl,
+    required this.model,
+    required this.apiKey,
+    required this.effort,
+    this.modelInfo,
+  });
+
+  String baseUrl;
+  String model;
+  String apiKey;
+  BotEffort effort;
+  BotModel? modelInfo;
+}
+
 class _BotApiDialogState extends State<_BotApiDialog> {
-  late final _stored = BotProfile.fromPreferences(
-    widget.controller.repository.preferences,
-  );
+  late final DormPreferences _prefs = widget.controller.repository.preferences;
+  late final _stored = BotProfile.fromPreferences(_prefs);
+  late final Map<BotProvider, _ProviderDraft> _slots = {
+    for (final p in BotProvider.values)
+      p: (() {
+        final prof = BotProfile.forProvider(_prefs, p);
+        return _ProviderDraft(
+          baseUrl: prof.baseUrl,
+          model: prof.model,
+          apiKey: prof.apiKey,
+          effort: prof.effectiveEffort,
+          modelInfo: prof.modelInfo,
+        );
+      })(),
+  };
   late var _enabled = _stored.enabled;
   late var _provider = _stored.provider;
-  late var _effort = _stored.effectiveEffort;
-  late final _base = TextEditingController(text: _stored.baseUrl);
-  late final _model = TextEditingController(text: _stored.model);
-  final _key = TextEditingController();
-  late List<BotModel> _models = [?_stored.modelInfo];
+  late var _effort = _slots[_stored.provider]!.effort;
+  late final _base = TextEditingController(
+    text: _slots[_stored.provider]!.baseUrl,
+  );
+  late final _model = TextEditingController(
+    text: _slots[_stored.provider]!.model,
+  );
+  late final _key = TextEditingController(
+    text: _slots[_stored.provider]!.apiKey,
+  );
+  late List<BotModel> _models = [?_slots[_stored.provider]!.modelInfo];
   var _loaded = false;
-  var _clearKey = false;
   var _obscure = true;
   String? _working;
   String? _error;
   String? _success;
+
+  void _syncCurrentSlot() {
+    final slot = _slots[_provider]!;
+    slot.baseUrl = _base.text.trim();
+    slot.model = _model.text.trim();
+    slot.apiKey = _key.text.trim();
+    slot.effort = _effort;
+    slot.modelInfo = _models
+        .where((entry) => entry.id == slot.model)
+        .firstOrNull;
+  }
 
   BotProfile _draft({required String key, required bool enabled}) => BotProfile(
     enabled: enabled,
@@ -53,15 +105,7 @@ class _BotApiDialogState extends State<_BotApiDialog> {
         .firstOrNull,
   );
 
-  bool get _canKeepKey =>
-      _stored.apiKey.isNotEmpty &&
-      _draft(key: '', enabled: false).sameDestination(_stored);
-
-  String get _effectiveKey {
-    final entered = _key.text.trim();
-    if (entered.isNotEmpty) return entered;
-    return _canKeepKey && !_clearKey ? _stored.apiKey : '';
-  }
+  String get _effectiveKey => _key.text.trim();
 
   @override
   void dispose() {
@@ -86,16 +130,17 @@ class _BotApiDialogState extends State<_BotApiDialog> {
 
   void _switchProvider(BotProvider next) {
     if (next == _provider) return;
+    _syncCurrentSlot();
+    final target = _slots[next]!;
     setState(() {
-      final original = next == _stored.provider;
-      _base.text = original ? _stored.baseUrl : next.defaultBase;
-      _model.text = original ? _stored.model : next.defaultModel;
-      _effort = original ? _stored.effectiveEffort : next.defaultEffort;
-      _models = original ? [?_stored.modelInfo] : [];
-      _loaded = false;
-      _key.clear();
-      _clearMessage();
       _provider = next;
+      _base.text = target.baseUrl;
+      _model.text = target.model;
+      _key.text = target.apiKey;
+      _effort = target.effort;
+      _models = [?target.modelInfo];
+      _loaded = false;
+      _clearMessage();
     });
   }
 
@@ -161,16 +206,24 @@ class _BotApiDialogState extends State<_BotApiDialog> {
   });
 
   void _save() {
+    _syncCurrentSlot();
     final key = _effectiveKey;
-    final profile = _draft(
-      key: key,
-      enabled: _enabled && !(_clearKey && key.isEmpty),
-    );
+    final profile = _draft(key: key, enabled: _enabled && key.isNotEmpty);
     final problem = profile.validate();
     if (problem != null) {
       setState(() => _error = problem);
       return;
     }
+    final encodedSlots = <String, Map<String, String>>{
+      for (final entry in _slots.entries)
+        entry.key.name: {
+          'base': entry.value.baseUrl,
+          'model': entry.value.model,
+          'key': entry.value.apiKey,
+          'effort': entry.value.effort.name,
+          'metadata': entry.value.modelInfo?.encode() ?? '',
+        },
+    };
     try {
       widget.controller.updatePreferences(
         (current) => current.copyWith(
@@ -181,11 +234,14 @@ class _BotApiDialogState extends State<_BotApiDialog> {
           botEffort: profile.effectiveEffort.name,
           botApiKey: profile.apiKey,
           botModelMetadata: profile.modelInfo?.encode() ?? '',
+          botProviderConfigs: DormPreferences.encodeProviderConfigs(
+            encodedSlots,
+          ),
         ),
       );
       Navigator.pop(context);
     } catch (error) {
-      setState(() => _error = errorText(error, fallback: '保存 API 设置失败'));
+      setState(() => _error = errorText(error, fallback: '保存 AI 设置失败'));
     }
   }
 
@@ -204,21 +260,16 @@ class _BotApiDialogState extends State<_BotApiDialog> {
         : '可获取模型及其公布的思考等级。';
     return AlertDialog(
       scrollable: true,
-      title: const Text('电脑 API'),
+      title: const Text('AI 模型设置'),
       content: SizedBox(
-        width: 440,
+        width: 460,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           spacing: 12,
           children: [
-            Text(
-              'AI 出牌和提示使用房主的 API，单次最多等待 ${botDecisionTimeout.inSeconds} 秒。'
-              '一局内第 $botTimeoutLimit 次超时后，自动出牌由本地电脑接管。连接测试会发送一条简短消息。',
-            ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('启用电脑 API'),
-              subtitle: const Text('开启后可添加 API 电脑、选择 API 托管并使用 AI 提示'),
+              title: const Text('启用 AI 接口'),
               value: _enabled,
               onChanged: busy
                   ? null
@@ -226,10 +277,15 @@ class _BotApiDialogState extends State<_BotApiDialog> {
             ),
             Wrap(
               spacing: 8,
+              runSpacing: 6,
               children: [
                 for (final provider in BotProvider.values)
                   ChoiceChip(
-                    label: Text(provider.label),
+                    label: Text(
+                      _slots[provider]!.apiKey.isNotEmpty
+                          ? '${provider.label} ✓'
+                          : provider.label,
+                    ),
                     selected: _provider == provider,
                     onSelected: busy ? null : (_) => _switchProvider(provider),
                   ),
@@ -252,28 +308,34 @@ class _BotApiDialogState extends State<_BotApiDialog> {
               onChanged: (_) => _credentialsChanged(),
               decoration: InputDecoration(
                 labelText: 'API 密钥',
-                hintText: !_canKeepKey || _clearKey ? '粘贴密钥' : '留空则保留当前地址的密钥',
-                suffixIcon: IconButton(
-                  tooltip: _obscure ? '显示' : '隐藏',
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                  icon: Icon(
-                    _obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                  ),
+                hintText: '输入 ${_provider.label} 密钥',
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_key.text.isNotEmpty)
+                      IconButton(
+                        tooltip: '清空当前平台密钥',
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                _key.clear();
+                                _clearMessage();
+                              }),
+                        icon: const Icon(Icons.clear, size: 18),
+                      ),
+                    IconButton(
+                      tooltip: _obscure ? '显示密钥' : '隐藏密钥',
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                      icon: Icon(
+                        _obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-            if (_canKeepKey)
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                        _clearKey = !_clearKey;
-                        _clearMessage();
-                      }),
-                child: Text(_clearKey ? '撤销清除密钥' : '清除密钥并关闭 API'),
-              ),
             TextField(
               controller: _model,
               enabled: !busy,

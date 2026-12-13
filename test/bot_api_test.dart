@@ -555,6 +555,9 @@ void main() {
     expect(received[2].bearer, isNull);
     expect(received[2].body['thinking'], {'type': 'adaptive'});
     expect(received[2].body['output_config'], {'effort': 'high'});
+    expect(received[3].path, '/v1/chat/completions');
+    expect(received[3].bearer, 'Bearer fake-key');
+    expect(received[3].body['reasoning_effort'], 'high');
     final legacyClaude = ApiBotAdvisor(
       () => _profile(
         BotProvider.anthropic,
@@ -563,7 +566,7 @@ void main() {
       ),
     );
     expect((await _chooseOverHttp(legacyClaude)).bid, 2);
-    expect(received[3].body['thinking']['budget_tokens'], 2048);
+    expect(received[4].body['thinking']['budget_tokens'], 2048);
     final error = await _chooseOverHttp(
       ApiBotAdvisor(() => _profile(BotProvider.deepseek, '$base/reject')),
     );

@@ -10,7 +10,21 @@ typedef Member = ({
   String identityCode,
   String? avatar,
   String? deviceCode,
+  List<String> aliases,
 });
+
+List<String> parseAliases(String raw) {
+  final result = <String>[];
+  for (final token in raw.split(RegExp(r'[,，、;/；\s]+'))) {
+    final cleaned = token.trim();
+    if (cleaned.isNotEmpty && !result.contains(cleaned)) {
+      result.add(cleaned);
+    }
+  }
+  return List.unmodifiable(result);
+}
+
+String formatAliases(List<String> aliases) => aliases.join('、');
 
 typedef Bill = ({
   int id,
@@ -33,6 +47,7 @@ class BillDraft {
     this.personalAmounts = const {},
     this.supplyId,
     this.markSupplyOrdered = false,
+    this.createdAt,
   });
 
   final String title;
@@ -42,6 +57,7 @@ class BillDraft {
   final Map<int, int> personalAmounts;
   final int? supplyId;
   final bool markSupplyOrdered;
+  final DateTime? createdAt;
 }
 
 typedef Share = ({

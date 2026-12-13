@@ -6,6 +6,7 @@ import '../domain/ledger.dart';
 import '../domain/ledger_export.dart';
 import '../domain/models.dart';
 import '../domain/preferences.dart';
+import 'ai_flash_note_page.dart';
 import 'common.dart';
 import 'data_exports.dart';
 import 'members_dialog.dart';
@@ -171,6 +172,15 @@ class _LedgerPageState extends State<LedgerPage> {
                 ),
                 icon: const Icon(Icons.bar_chart_outlined),
                 label: const Text('月度分析'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => AiFlashNotePage(controller: controller),
+                  ),
+                ),
+                icon: const Icon(Icons.auto_awesome_outlined),
+                label: const Text('AI 闪记 / 拼单'),
               ),
               FilledButton.icon(
                 onPressed: () => editBill(context, controller),
@@ -599,6 +609,15 @@ Future<void> editBill(
   };
   var showPersonal = personalInputs.isNotEmpty;
   final hasTransfers = existing?.transfers.isNotEmpty ?? false;
+  var billTime = existing != null
+      ? (DateTime.tryParse(existing.bill.createdAt)?.toLocal() ??
+            DateTime.now())
+      : DateTime.now();
+  var timeTouched = false;
+
+  String formatBillDateTime(DateTime dt) =>
+      '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} '
+      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
   int? sharedAmount() => amount.trim().isEmpty ? 0 : parseCents(amount);
   Map<int, int> personalAmounts() => {
@@ -671,9 +690,85 @@ Future<void> editBill(
                   ? null
                   : (value) => update(() => payer = value!),
             ),
-            const Text(
-              '公共费用参与成员',
-              style: TextStyle(fontWeight: FontWeight.w700),
+            Row(
+              children: [
+                const Icon(Icons.schedule_outlined, size: 18),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '消费时间：${formatBillDateTime(billTime)}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: billTime,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      update(() {
+                        billTime = DateTime(
+                          picked.year,
+                          picked.month,
+                          picked.day,
+                          billTime.hour,
+                          billTime.minute,
+                        );
+                        timeTouched = true;
+                      });
+                    }
+                  },
+                  child: const Text('选日期'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    final picked = await showTimePicker(
+                      context: context,
+                      initialTime: TimeOfDay.fromDateTime(billTime),
+                    );
+                    if (picked != null) {
+                      update(() {
+                        billTime = DateTime(
+                          billTime.year,
+                          billTime.month,
+                          billTime.day,
+                          picked.hour,
+                          picked.minute,
+                        );
+                        timeTouched = true;
+                      });
+                    }
+                  },
+                  child: const Text('选时间'),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '公共费用参与成员',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => update(() {
+                    if (participants.length == members.length) {
+                      participants.clear();
+                    } else {
+                      participants
+                        ..clear()
+                        ..addAll(members.map((m) => m.id));
+                    }
+                  }),
+                  child: Text(
+                    participants.length == members.length ? '清空' : '全选',
+                  ),
+                ),
+              ],
             ),
             Wrap(
               spacing: 7,
@@ -775,6 +870,7 @@ Future<void> editBill(
           personalAmounts: personalAmounts(),
           supplyId: supply?.id,
           markSupplyOrdered: markSupplyOrdered,
+          createdAt: existing == null || timeTouched ? billTime : null,
         );
         if (existing == null) {
           controller.repository.addBill(draft);

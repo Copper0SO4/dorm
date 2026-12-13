@@ -9,6 +9,7 @@
 *.iml
 **/ephemeral/
 android/.gradle/
+android/build/
 android/local.properties
 android/key.properties
 *.jks
@@ -17,3 +18,12 @@ android/key.properties
 *.sqlite3-wal
 *.sqlite3-shm
 *.sqlite3-journal
+docs/competition/*.mp4
+docs/competition/*.pptx
+docs/competition/*.docx
+docs/competition/Dorm_竞赛提交包/
+docs/competition/records/
+docs/competition/remotion-demo/
+docs/competition/screenshots/
+docs/competition/screenshots_clean/
+docs/competition/Dorm_演示视频制作要求_AI可读版.md

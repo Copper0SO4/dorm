@@ -322,8 +322,14 @@ class BotApiSettings {
         final data = payload['data'];
         if (data is! List) throw const BotHttpException('模型列表格式无效');
         for (final item in data.whereType<Map<String, dynamic>>()) {
+          final normalized =
+              profile.provider == BotProvider.gemini &&
+                  item['id'] is String &&
+                  (item['id'] as String).startsWith('models/')
+              ? {...item, 'id': (item['id'] as String).substring(7)}
+              : item;
           final model = BotModel.fromApi(
-            item,
+            normalized,
             anthropic: profile.provider == BotProvider.anthropic,
             deepseek: profile.provider == BotProvider.deepseek,
           );
@@ -370,6 +376,34 @@ class BotApiSettings {
     }
     return time.elapsed;
   }
+
+  Future<String> completePrompt(
+    BotProfile profile, {
+    required String system,
+    required String user,
+    Uint8List? imageBytes,
+    String imageMimeType = 'image/png',
+    Duration timeout = botDecisionTimeout,
+    BotEffort? effort,
+  }) {
+    final problem = profile.validate();
+    if (problem != null || profile.apiKey.isEmpty) {
+      throw BotHttpException(problem ?? '请先在设置中填写 API 密钥');
+    }
+    return _withClient(
+      timeout,
+      (client) => _complete(
+        client,
+        profile,
+        system,
+        user,
+        timeout,
+        imageBytes: imageBytes,
+        imageMimeType: imageMimeType,
+        effort: effort,
+      ),
+    );
+  }
 }
 
 Future<T> _withClient<T>(
@@ -401,13 +435,22 @@ Future<String> _complete(
   Future<void>? cancelled,
   Duration bodyIdleTimeout = botBodyIdleTimeout,
   void Function(BotProgress)? onProgress,
+  Uint8List? imageBytes,
+  String imageMimeType = 'image/png',
   BotEffort? effort,
 }) async {
   final decoded = await _jsonRequest(
     client,
     profile,
     botEndpoint(profile),
-    body: _body(profile, system, user, effort: effort),
+    body: _body(
+      profile,
+      system,
+      user,
+      imageBytes: imageBytes,
+      imageMimeType: imageMimeType,
+      effort: effort,
+    ),
     timeout: timeout,
     cancelled: cancelled,
     bodyIdleTimeout: bodyIdleTimeout,
@@ -495,17 +538,41 @@ Future<Map<String, dynamic>> _jsonRequest(
       throw const BotHttpException('电脑 API 请求已取消');
     }
     if (response.statusCode != HttpStatus.ok) {
-      response.listen((_) {}).cancel().ignore();
+      final status = response.statusCode;
+      String? detail;
+      if (status != 401 && status != 403) {
+        try {
+          final errBytes = BytesBuilder(copy: false);
+          await for (final chunk in response) {
+            errBytes.add(chunk);
+            if (errBytes.length >= 4096) break;
+          }
+          final errJson = jsonDecode(utf8.decode(errBytes.takeBytes(), allowMalformed: true));
+          final rawMsg = errJson is Map
+              ? (errJson['error'] is Map
+                    ? errJson['error']['message']
+                    : errJson['message'])
+              : null;
+          if (rawMsg is String &&
+              rawMsg.trim().isNotEmpty &&
+              (profile.apiKey.isEmpty || !rawMsg.contains(profile.apiKey))) {
+            final clean = rawMsg.trim().replaceAll(RegExp(r'\s+'), ' ');
+            detail = clean.length > 120 ? '${clean.substring(0, 120)}…' : clean;
+          }
+        } catch (_) {}
+      } else {
+        response.listen((_) {}).cancel().ignore();
+      }
       if (catalog &&
           const {
             HttpStatus.notFound,
             HttpStatus.methodNotAllowed,
-          }.contains(response.statusCode)) {
+          }.contains(status)) {
         throw const BotHttpException('当前地址未提供模型列表接口，可手动填写模型');
       }
-      final status = response.statusCode;
+      final baseMsg = _httpFailure(status);
       throw BotHttpException(
-        _httpFailure(status),
+        detail == null ? baseMsg : '$baseMsg：$detail',
         timedOut: status == 408 || status == 504,
       );
     }
@@ -571,9 +638,12 @@ Map<String, Object?> _body(
   BotProfile profile,
   String system,
   String user, {
+  Uint8List? imageBytes,
+  String imageMimeType = 'image/png',
   BotEffort? effort,
 }) {
   effort ??= profile.effectiveEffort;
+  final hasImage = imageBytes != null && imageBytes.isNotEmpty;
   if (profile.provider == BotProvider.anthropic) {
     final adaptive = profile.thinkingStyle == BotThinking.adaptive;
     final budget = !adaptive
@@ -584,11 +654,24 @@ Map<String, Object?> _body(
             _ => 0,
           }
         : 0;
+    final Object userContent = hasImage
+        ? [
+            {
+              'type': 'image',
+              'source': {
+                'type': 'base64',
+                'media_type': imageMimeType,
+                'data': base64Encode(imageBytes),
+              },
+            },
+            {'type': 'text', 'text': user},
+          ]
+        : user;
     return {
       'model': profile.model,
       'system': system,
       'messages': [
-        {'role': 'user', 'content': user},
+        {'role': 'user', 'content': userContent},
       ],
       'max_tokens': adaptive && effort != BotEffort.off ? 4096 : budget + 512,
       if (adaptive &&
@@ -603,6 +686,17 @@ Map<String, Object?> _body(
         'output_config': {'effort': effort.wire},
     };
   }
+  final Object openAiUserContent = hasImage
+      ? [
+          {'type': 'text', 'text': user},
+          {
+            'type': 'image_url',
+            'image_url': {
+              'url': 'data:$imageMimeType;base64,${base64Encode(imageBytes)}',
+            },
+          },
+        ]
+      : user;
   final sendOpenAiEffort =
       effort != BotEffort.automatic &&
       (effort != BotEffort.off ||
@@ -611,7 +705,7 @@ Map<String, Object?> _body(
     'model': profile.model,
     'messages': [
       {'role': 'system', 'content': system},
-      {'role': 'user', 'content': user},
+      {'role': 'user', 'content': openAiUserContent},
     ],
     if (profile.provider == BotProvider.deepseek) ...{
       if (effort != BotEffort.automatic)
@@ -620,10 +714,14 @@ Map<String, Object?> _body(
           user.toLowerCase().contains('json'))
         'response_format': {'type': 'json_object'},
       'max_tokens': effort == BotEffort.off ? 384 : 4096,
+    } else if (profile.provider == BotProvider.gemini) ...{
+      'max_tokens': effort == BotEffort.off ? 1024 : 4096,
     } else if (botEndpoint(profile).host == 'api.openai.com')
       'max_completion_tokens':
           profile.supportsReasoning && effort != BotEffort.off ? 4096 : 384,
     if (profile.provider == BotProvider.deepseek
+        ? (effort != BotEffort.automatic && effort != BotEffort.off)
+        : profile.provider == BotProvider.gemini
         ? (effort != BotEffort.automatic && effort != BotEffort.off)
         : sendOpenAiEffort)
       'reasoning_effort': effort.wire,

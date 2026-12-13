@@ -8,6 +8,8 @@ import '../data/data_location.dart';
 import '../domain/ledger.dart';
 import '../domain/models.dart';
 import '../domain/preferences.dart';
+import '../game/bot_profile.dart';
+import 'bot_api_dialog.dart';
 import 'chores_page.dart';
 import 'cloud_page.dart';
 import 'common.dart';
@@ -23,6 +25,7 @@ enum _Category {
   dorm('寝室管理', '成员与卫生任务', Icons.groups_outlined),
   sync('云同步', 'GitHub、SSH 密钥、代理与邀请', Icons.cloud_sync_outlined),
   lan('局域网服务器', '浏览器访问与多人操作', Icons.lan_outlined),
+  ai('AI 模型', 'Google AI Studio、DeepSeek 等接口与密钥', Icons.auto_awesome_outlined),
   data('本机数据', '账单 CSV、数据库备份与清空重置', Icons.storage_outlined),
   about('关于 Dorm', '应用名称与用途', Icons.info_outline);
 
@@ -105,6 +108,7 @@ class _SettingsPageState extends State<_SettingsPage> {
                       _Category.dorm,
                       if (cloud != null) _Category.sync,
                       _Category.lan,
+                      _Category.ai,
                     ],
                   ),
                   ('数据与关于', [_Category.data, _Category.about]),
@@ -240,6 +244,7 @@ class _SettingsPageState extends State<_SettingsPage> {
         _Category.dorm => _dorm(),
         _Category.sync => CloudSettingsPanel(cloud: controller.cloud!),
         _Category.lan => LanSettings(controller: controller),
+        _Category.ai => _aiSettings(),
         _Category.data => _DataSettings(controller: controller),
         _Category.about => const Card(
           child: ListTile(
@@ -502,6 +507,55 @@ class _SettingsPageState extends State<_SettingsPage> {
       );
     },
   );
+
+  Widget _aiSettings() {
+    final prefs = controller.repository.preferences;
+    final active = BotProfile.fromPreferences(prefs);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(
+                active.usable ? Icons.bolt_rounded : Icons.key_off_outlined,
+              ),
+              title: Text(
+                active.usable
+                    ? '${active.provider.label} · ${active.model}'
+                    : '未启用 AI 接口',
+              ),
+              trailing: FilledButton.icon(
+                onPressed: () => showBotApiDialog(context, controller),
+                icon: const Icon(Icons.tune_outlined),
+                label: const Text('配置'),
+              ),
+            ),
+            const Divider(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final provider in BotProvider.values)
+                  Chip(
+                    avatar: Icon(
+                      BotProfile.forProvider(prefs, provider).apiKey.isNotEmpty
+                          ? Icons.check_circle_outline
+                          : Icons.radio_button_unchecked,
+                      size: 16,
+                    ),
+                    label: Text(provider.label),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _dorm() => _withPreferences(
     (preferences) => [
