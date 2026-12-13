@@ -16,7 +16,9 @@ AppId={{ECB6AE66-F0B9-47A4-8D64-03B4E78C9B51}
 AppName=Dorm
 AppVersion={#DormVersion}
 AppPublisher=Dorm
+#if VER >= 0x07000000
 SetupArchitecture=x64
+#endif
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 MinVersion=10.0
@@ -39,7 +41,9 @@ Compression=lzma2
 SolidCompression=yes
 
 [Languages]
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 Name: "zhcn"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
