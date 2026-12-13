@@ -481,5 +481,26 @@ void main() {
         '今天 晚上 20:05',
       );
     });
+
+    test('decodes pure query/summary response without generating write actions', () {
+      const reply = '''
+{
+  "bills": [],
+  "bill_payments": [],
+  "settlements": [],
+  "bill_deletes": [],
+  "matters": [],
+  "matter_updates": [],
+  "chore_actions": [],
+  "supply_actions": [],
+  "commentary": "张三目前还有 ¥35.00 未付款：\\n- 欠李四 ¥35.00（1 笔：「疯狂星期四」35.00元）"
+}
+''';
+      final result = service.decodeAiResponse(reply, members);
+      expect(result.hasActions, isFalse);
+      expect(result.needsConfirmation, isFalse);
+      expect(result.commentary, contains('张三目前还有 ¥35.00 未付款'));
+      expect(result.commentary, contains('疯狂星期四'));
+    });
   });
 }

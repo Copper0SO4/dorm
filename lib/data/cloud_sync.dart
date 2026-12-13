@@ -39,6 +39,8 @@ class CloudSync extends ChangeNotifier {
   bool _disposed = false;
   bool _busy = false;
   bool _repeat = false;
+  bool _hasLocalChanges = false;
+  bool _pushing = false;
   String? _error;
   CloudConflict? _conflict;
   DateTime? _lastSynced;
@@ -46,7 +48,11 @@ class CloudSync extends ChangeNotifier {
   CloudSettings? get settings => _store.settings;
   bool get busy => _busy;
   bool get hasPendingWork =>
-      settings != null && (_busy || _repeat || (_debounce?.isActive ?? false));
+      settings != null &&
+      (_hasLocalChanges ||
+          _pushing ||
+          _repeat ||
+          (_debounce?.isActive ?? false));
   String? get error => _error;
   CloudConflict? get conflict => _conflict;
   DateTime? get lastSynced => _lastSynced;
@@ -143,6 +149,7 @@ class CloudSync extends ChangeNotifier {
       _store.saveSettings(null);
       _conflict = null;
       _lastSynced = null;
+      _hasLocalChanges = false;
     } finally {
       _finish();
     }
@@ -211,6 +218,7 @@ class CloudSync extends ChangeNotifier {
       if (_disposed) return;
       _conflict = null;
       _error = null;
+      _hasLocalChanges = false;
       _lastSynced = (keepRepository && current != null && clearRemote)
           ? DateTime.now()
           : null;
@@ -221,6 +229,7 @@ class CloudSync extends ChangeNotifier {
 
   void changed() {
     if (_disposed || settings == null) return;
+    _hasLocalChanges = true;
     if (_busy) {
       _repeat = true;
       notifyListeners();
@@ -480,13 +489,20 @@ class CloudSync extends ChangeNotifier {
     String? revision,
     CloudProxy? proxy,
   ) async {
-    await _transport.push(current, key, data, revision, proxy: proxy);
-    if (!_disposed) _remember(data);
+    _pushing = true;
+    notifyListeners();
+    try {
+      await _transport.push(current, key, data, revision, proxy: proxy);
+      if (!_disposed) _remember(data);
+    } finally {
+      _pushing = false;
+    }
   }
 
   void _remember(CloudSnapshot data) {
     _store.rememberBase(data);
     _lastSynced = DateTime.now();
+    _hasLocalChanges = false;
   }
 
   String _message(Object error) =>

@@ -632,7 +632,9 @@ void main() {
     repo.saveMember('小黎');
     await tester.pumpWidget(DormApp(controller: controller));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('事务'));
+    await tester.tap(find.text('日常'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('寝室事务'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('新建事务'));
     await tester.pumpAndSettle();
@@ -780,7 +782,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(NavigationRail), findsNothing);
     expect(find.byType(NavigationBar), findsOneWidget);
-    await tester.tap(find.text('排班'));
+    await tester.tap(find.text('日常'));
     await tester.pumpAndSettle();
     expect(find.text('任务设置'), findsOneWidget);
     await tester.tap(find.byTooltip('设置'));
@@ -805,7 +807,7 @@ void main() {
       Theme.of(tester.element(find.text('任务设置'))).brightness,
       Brightness.dark,
     );
-    await tester.tap(find.text('物资'));
+    await tester.tap(find.text('公共物资'));
     await tester.pumpAndSettle();
     expect(find.text('新增物资'), findsOneWidget);
     expect(tester.takeException(), isNull);

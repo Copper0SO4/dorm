@@ -37,7 +37,7 @@ void main() {
     tester,
   ) async {
     await openApp(tester);
-    await tapText(tester, '卫生排班');
+    await tapText(tester, '寝室日常');
     await tapText(tester, '任务设置');
     await tapText(tester, '添加任务');
     await tester.enterText(find.byType(TextFormField), '打扫地板');
@@ -53,6 +53,7 @@ void main() {
     tester,
   ) async {
     await openApp(tester);
+    await tapText(tester, '寝室日常');
     await tapText(tester, '公共物资');
     await tapText(tester, '新增物资');
     var fields = find.byType(TextFormField);

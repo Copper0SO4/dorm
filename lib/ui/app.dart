@@ -154,48 +154,73 @@ class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
   late var _uiScale = widget.controller.repository.preferences.uiScale;
   late StartupPage _selected =
       widget.controller.repository.preferences.startupPage;
+  late StartupPage _dailyTab = _isDaily(_selected)
+      ? _selected
+      : StartupPage.chores;
   final _storage = PageStorageBucket();
   final _navigatorKey = GlobalKey<NavigatorState>();
   bool _exitDialogOpen = false;
 
+  static bool _isDaily(StartupPage page) =>
+      page == StartupPage.chores ||
+      page == StartupPage.supplies ||
+      page == StartupPage.matters;
+
   static const _destinations = [
     (
-      page: StartupPage.ai,
+      id: 'ai',
+      label: 'AI 助手',
       short: 'AI',
       icon: Icons.auto_awesome_outlined,
       selected: Icons.auto_awesome_rounded,
     ),
     (
-      page: StartupPage.ledger,
+      id: 'ledger',
+      label: '公共账本',
       short: '账本',
       icon: Icons.receipt_long_outlined,
       selected: Icons.receipt_long_rounded,
     ),
     (
-      page: StartupPage.chores,
-      short: '排班',
-      icon: Icons.calendar_month_outlined,
-      selected: Icons.calendar_month_rounded,
+      id: 'daily',
+      label: '寝室日常',
+      short: '日常',
+      icon: Icons.dashboard_outlined,
+      selected: Icons.dashboard_rounded,
     ),
     (
-      page: StartupPage.supplies,
-      short: '物资',
-      icon: Icons.inventory_2_outlined,
-      selected: Icons.inventory_2_rounded,
-    ),
-    (
-      page: StartupPage.matters,
-      short: '事务',
-      icon: Icons.view_kanban_outlined,
-      selected: Icons.view_kanban_rounded,
-    ),
-    (
-      page: StartupPage.tools,
+      id: 'tools',
+      label: '寝室工具箱',
       short: '工具',
       icon: Icons.casino_outlined,
       selected: Icons.casino_rounded,
     ),
   ];
+
+  int get _selectedDestinationIndex => switch (_selected) {
+    StartupPage.ai => 0,
+    StartupPage.ledger => 1,
+    StartupPage.chores || StartupPage.supplies || StartupPage.matters => 2,
+    StartupPage.tools => 3,
+  };
+
+  void _selectDestination(int index) {
+    setState(() {
+      _selected = switch (index) {
+        0 => StartupPage.ai,
+        1 => StartupPage.ledger,
+        2 => _dailyTab,
+        _ => StartupPage.tools,
+      };
+    });
+  }
+
+  void _selectDailyTab(StartupPage tab) {
+    setState(() {
+      _dailyTab = tab;
+      _selected = tab;
+    });
+  }
 
   void _showMe(BuildContext context) => Navigator.of(context).push<void>(
     MaterialPageRoute(builder: (_) => MePage(controller: widget.controller)),
@@ -395,11 +420,21 @@ class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
             child: switch (_selected) {
               StartupPage.ai => AiFlashNotePage(controller: widget.controller),
               StartupPage.ledger => LedgerPage(controller: widget.controller),
-              StartupPage.chores => ChoresPage(controller: widget.controller),
-              StartupPage.supplies => SuppliesPage(
-                controller: widget.controller,
+              StartupPage.chores ||
+              StartupPage.supplies ||
+              StartupPage.matters => _DailyHubPage(
+                selected: _dailyTab,
+                onSelected: _selectDailyTab,
+                child: switch (_dailyTab) {
+                  StartupPage.supplies => SuppliesPage(
+                    controller: widget.controller,
+                  ),
+                  StartupPage.matters => MattersPage(
+                    controller: widget.controller,
+                  ),
+                  _ => ChoresPage(controller: widget.controller),
+                },
               ),
-              StartupPage.matters => MattersPage(controller: widget.controller),
               StartupPage.tools => ToolsPage(controller: widget.controller),
             },
           );
@@ -409,32 +444,22 @@ class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
                 LogicalKeyboardKey.digit1,
                 control: true,
               ): () =>
-                  setState(() => _selected = _destinations[0].page),
+                  _selectDestination(0),
               const SingleActivator(
                 LogicalKeyboardKey.digit2,
                 control: true,
               ): () =>
-                  setState(() => _selected = _destinations[1].page),
+                  _selectDestination(1),
               const SingleActivator(
                 LogicalKeyboardKey.digit3,
                 control: true,
               ): () =>
-                  setState(() => _selected = _destinations[2].page),
+                  _selectDestination(2),
               const SingleActivator(
                 LogicalKeyboardKey.digit4,
                 control: true,
               ): () =>
-                  setState(() => _selected = _destinations[3].page),
-              const SingleActivator(
-                LogicalKeyboardKey.digit5,
-                control: true,
-              ): () =>
-                  setState(() => _selected = _destinations[4].page),
-              const SingleActivator(
-                LogicalKeyboardKey.digit6,
-                control: true,
-              ): () =>
-                  setState(() => _selected = _destinations[5].page),
+                  _selectDestination(3),
             },
             child: Scaffold(
               appBar: AppBar(
@@ -509,15 +534,11 @@ class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
                             NavigationRailDestination(
                               icon: Icon(item.icon),
                               selectedIcon: Icon(item.selected),
-                              label: Text(item.page.label),
+                              label: Text(item.label),
                             ),
                         ],
-                        selectedIndex: _destinations.indexWhere(
-                          (item) => item.page == _selected,
-                        ),
-                        onDestinationSelected: (index) => setState(
-                          () => _selected = _destinations[index].page,
-                        ),
+                        selectedIndex: _selectedDestinationIndex,
+                        onDestinationSelected: _selectDestination,
                       ),
                       const VerticalDivider(width: 1),
                     ],
@@ -530,11 +551,8 @@ class _DormAppState extends State<DormApp> with WidgetsBindingObserver {
                   : NavigationBar(
                       labelBehavior:
                           NavigationDestinationLabelBehavior.alwaysShow,
-                      selectedIndex: _destinations.indexWhere(
-                        (item) => item.page == _selected,
-                      ),
-                      onDestinationSelected: (index) =>
-                          setState(() => _selected = _destinations[index].page),
+                      selectedIndex: _selectedDestinationIndex,
+                      onDestinationSelected: _selectDestination,
                       destinations: [
                         for (final item in _destinations)
                           NavigationDestination(
@@ -710,6 +728,65 @@ class _LocalStatus extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _DailyHubPage extends StatelessWidget {
+  const _DailyHubPage({
+    required this.selected,
+    required this.onSelected,
+    required this.child,
+  });
+
+  final StartupPage selected;
+  final ValueChanged<StartupPage> onSelected;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            compact ? 12 : 24,
+            10,
+            compact ? 12 : 24,
+            10,
+          ),
+          child: Align(
+            alignment: compact ? Alignment.center : Alignment.centerLeft,
+            child: SegmentedButton<StartupPage>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: StartupPage.chores,
+                  icon: Icon(Icons.calendar_month_outlined, size: 18),
+                  label: Text('卫生排班'),
+                ),
+                ButtonSegment(
+                  value: StartupPage.supplies,
+                  icon: Icon(Icons.inventory_2_outlined, size: 18),
+                  label: Text('公共物资'),
+                ),
+                ButtonSegment(
+                  value: StartupPage.matters,
+                  icon: Icon(Icons.view_kanban_outlined, size: 18),
+                  label: Text('寝室事务'),
+                ),
+              ],
+              selected: {selected},
+              onSelectionChanged: (choice) {
+                if (choice.isNotEmpty) onSelected(choice.single);
+              },
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(child: child),
+      ],
     );
   }
 }

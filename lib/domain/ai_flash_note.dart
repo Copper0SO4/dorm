@@ -588,20 +588,23 @@ class AiFlashNoteService {
     }
   ],
   "questions": ["其他缺失关键信息的简短反问"],
-  "commentary": "一句简洁自然的播报（不超过 40 字）"
+  "commentary": "回答或播报：执行操作时用一句简洁播报；纯查询/总结时给出清晰准确的明细答复（可分点换行，不限 40 字）"
 }
 规则：
-1. 【账单与结算】：
+1. 【自动判断查询/总结 vs 执行操作】：
+   - 如果用户在提问、查账或要求总结（如“张三还有多少钱没付款？”“帮我汇总目前的欠款方便发群里”“这周谁值日？”“现在缺什么物资？”），不要生成任何写入操作（所有操作数组留空 []），直接在 commentary 中根据上下文给出准确、条理清晰的回答（列出具体金额、欠谁、涉及账单或待办/排班明细；若无欠款或无记录则明确说明）。
+   - 如果用户在记账、销账、删改排班/待办/物资，按下方规则输出对应操作数组，并用一句话在 commentary 中播报。
+2. 【账单与结算】：
    - 指定某笔账单已付款 -> bill_payments（amount_yuan 填 0 表示全额结清该人待付）。
    - 跨账单结清两人全部或部分欠款（如“张三把欠李四的钱都还了”） -> settlements（匹配「待结算汇总」，amount_yuan 填 0 表示全部结清）。
    - 删除账单 -> bill_deletes（支持批量）。
    - 新建账单时，含个人专属费用的总金额填 amount_yuan、专属填 personal_items；未提参与人必须留空 participants=[] 并反问；出现未指明的“我/我的”加入 unknown_members 并反问。
-2. 【多候选歧义消解】：匹配到 2 条及以上相似记录（如同日两笔同名账单、多个排班/待办/物资）时，不要猜测或全选，输出 clarifications 及全部候选 options。时间区分粒度：不同天标日期；同天不同时段标「中午 12:30 / 晚上 19:20」；同时段内精确到「15:10 / 17:40」。
-3. 【卫生、待办与物资】：
+3. 【多候选歧义消解】：匹配到 2 条及以上相似记录（如同日两笔同名账单、多个排班/待办/物资）时，不要猜测或全选，输出 clarifications 及全部候选 options。时间区分粒度：不同天标日期；同天不同时段标「中午 12:30 / 晚上 19:20」；同时段内精确到「15:10 / 17:40」。
+4. 【卫生、待办与物资】：
    - 卫生排班：打卡用 complete_shift，改派用 reassign_shift，两人互换用 swap_shifts，新增用 add_chore，改名用 rename_chore，删除/停用用 archive_chore（“删掉所有卫生排班”输出全部活跃 chore_id）。
    - 待办：改状态用 matter_updates.status，删除/清空用 archive: true（支持批量）。
    - 物资：新增用 add_supply，改库存/位置/状态用 update_supply（如没了/缺货 -> status:"needed", quantity:0），已下单用 mark_ordered，补货到货用 receive_supply（填 units），删除用 delete_supply。
-4. 【成员与别名】：对照「当前寝室活跃成员」及别名，统一输出标准姓名；切勿编造不存在的记录 ID。
+5. 【成员与别名】：对照「当前寝室活跃成员」及别名，统一输出标准姓名；切勿编造不存在的记录 ID 或虚构金额。
 ''';
 
     final contextBlock = _formatContext(context, clock);
@@ -1218,13 +1221,35 @@ String _formatContext(DormAiContext? context, DateTime clock) {
     }
   }
   if (context.settlements.isNotEmpty) {
+    final owedByMember = <String, int>{};
+    final receivableByMember = <String, int>{};
     buf.writeln('\n【待结算汇总】');
     for (final p in context.settlements) {
       final total = p.charges.fold<int>(0, (s, c) => s + c.amount);
+      owedByMember[p.debtor] = (owedByMember[p.debtor] ?? 0) + total;
+      receivableByMember[p.payer] = (receivableByMember[p.payer] ?? 0) + total;
+      final detail = p.charges
+          .take(6)
+          .map((c) => '「${c.title}」${_centsYuan(c.amount)}元')
+          .join('、');
+      final more = p.charges.length > 6 ? ' 等${p.charges.length}笔' : '';
       buf.writeln(
-        '- ${p.debtor} 欠 ${p.payer} ${_centsYuan(total)}元（${p.charges.length} 笔）',
+        '- ${p.debtor} 欠 ${p.payer} ${_centsYuan(total)}元（${p.charges.length} 笔：$detail$more）',
       );
     }
+    buf.writeln('\n【各成员待付/待收合计】');
+    final names = {...owedByMember.keys, ...receivableByMember.keys};
+    for (final name in names) {
+      final owed = owedByMember[name] ?? 0;
+      final recv = receivableByMember[name] ?? 0;
+      final parts = <String>[
+        if (owed > 0) '合计待付 ${_centsYuan(owed)}元',
+        if (recv > 0) '合计待收 ${_centsYuan(recv)}元',
+      ];
+      buf.writeln('- $name：${parts.join('，')}');
+    }
+  } else {
+    buf.writeln('\n【待结算汇总】\n- 当前所有账单均已结清，无人欠款。');
   }
   if (context.matters.isNotEmpty) {
     buf.writeln('\n【当前待办】');

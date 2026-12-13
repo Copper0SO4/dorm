@@ -831,7 +831,7 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                               ),
                               hintText: _attachedImageBytes != null
                                   ? '可补充说明（例如：张三付的、昨天晚上的）…'
-                                  : '输入指令或 Ctrl+V 粘贴截图，例如：昨天的疯狂星期四张三给过钱了 / 抽纸没了标待采购 / 删掉所有卫生排班',
+                                  : '输入指令、提问或 Ctrl+V 粘贴截图，例如：张三还有多少钱没付 / 昨天的疯狂星期四张三给过钱了 / 抽纸没了标待采购',
                               suffixIcon: _inputCtrl.text.isEmpty
                                   ? null
                                   : IconButton(
@@ -931,13 +931,29 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
+                      child: SelectableText(
                         _result!.commentary,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: colors.onSecondaryContainer,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: _result!.hasActions
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          height: 1.45,
                         ),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '复制回复',
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 18,
+                      color: colors.onSecondaryContainer,
+                      onPressed: () {
+                        Clipboard.setData(
+                          ClipboardData(text: _result!.commentary),
+                        );
+                        notify(context, '已复制回复');
+                      },
+                      icon: const Icon(Icons.copy_rounded),
                     ),
                   ],
                 ),
