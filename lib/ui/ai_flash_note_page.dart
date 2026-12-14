@@ -830,8 +830,8 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
                                 vertical: 4,
                               ),
                               hintText: _attachedImageBytes != null
-                                  ? '可补充说明（例如：张三付的、昨天晚上的）…'
-                                  : '输入指令、提问或 Ctrl+V 粘贴截图，例如：张三还有多少钱没付 / 昨天的疯狂星期四张三给过钱了 / 抽纸没了标待采购',
+                                  ? '可补充说明…'
+                                  : '输入指令、提问或粘贴截图…',
                               suffixIcon: _inputCtrl.text.isEmpty
                                   ? null
                                   : IconButton(
