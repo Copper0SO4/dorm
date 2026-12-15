@@ -67,6 +67,13 @@ enum ThemePalette {
 const maxStockQuantity = 999999;
 const defaultLanPort = 8765;
 
+class DrawPreset {
+  const DrawPreset({required this.name, required this.entries});
+
+  final String name;
+  final List<String> entries;
+}
+
 class DormPreferences {
   const DormPreferences({
     this.startupPage = StartupPage.ledger,
@@ -81,6 +88,7 @@ class DormPreferences {
     this.einkMode = false,
     this.uiScale = 1.0,
     this.penaltyOptions = penaltyPresets,
+    this.drawPresets = const [],
     this.botApiEnabled = false,
     this.botProvider = 'deepseek',
     this.botApiBase = '',
@@ -122,6 +130,7 @@ class DormPreferences {
       einkMode: values['einkMode'] == 'true',
       uiScale: clampUiScale(double.tryParse(values['uiScale'] ?? '') ?? 1.0),
       penaltyOptions: penalties.isEmpty ? penaltyPresets : penalties,
+      drawPresets: _readDrawPresets(values['drawPresets']),
       botApiEnabled: values['botApiEnabled'] == 'true',
       botProvider: _botToken(values['botProvider'], 'deepseek'),
       botApiBase: _botToken(values['botApiBase'], ''),
@@ -145,6 +154,7 @@ class DormPreferences {
   final bool einkMode;
   final double uiScale;
   final List<String> penaltyOptions;
+  final List<DrawPreset> drawPresets;
   final bool botApiEnabled;
   final String botProvider;
   final String botApiBase;
@@ -193,6 +203,7 @@ class DormPreferences {
     bool? einkMode,
     double? uiScale,
     List<String>? penaltyOptions,
+    List<DrawPreset>? drawPresets,
     bool? botApiEnabled,
     String? botProvider,
     String? botApiBase,
@@ -214,6 +225,7 @@ class DormPreferences {
     einkMode: einkMode ?? this.einkMode,
     uiScale: uiScale == null ? this.uiScale : clampUiScale(uiScale),
     penaltyOptions: penaltyOptions ?? this.penaltyOptions,
+    drawPresets: drawPresets ?? this.drawPresets,
     botApiEnabled: botApiEnabled ?? this.botApiEnabled,
     botProvider: botProvider ?? this.botProvider,
     botApiBase: botApiBase ?? this.botApiBase,
@@ -237,6 +249,10 @@ class DormPreferences {
     'einkMode': einkMode.toString(),
     'uiScale': clampUiScale(uiScale).toStringAsFixed(2),
     'penaltyOptions': penaltyOptions.join('\n'),
+    'drawPresets': jsonEncode([
+      for (final preset in drawPresets)
+        {'name': preset.name, 'entries': preset.entries},
+    ]),
     'botApiEnabled': botApiEnabled.toString(),
     'botProvider': botProvider,
     'botApiBase': botApiBase,
@@ -264,4 +280,38 @@ int _readInt(String? text, int maximum, int fallback, {int minimum = 0}) {
   return value != null && value >= minimum && value <= maximum
       ? value
       : fallback;
+}
+
+List<DrawPreset> _readDrawPresets(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return const [];
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    final presets = <DrawPreset>[];
+    final seenNames = <String>{};
+    for (final item in decoded) {
+      if (item is! Map) continue;
+      final name = '${item['name'] ?? ''}'.trim();
+      final rawEntries = item['entries'];
+      if (name.isEmpty || !seenNames.add(name) || rawEntries is! List) {
+        continue;
+      }
+      final entries = <String>[];
+      final seenEntries = <String>{};
+      for (final entry in rawEntries) {
+        final text = '$entry'.trim();
+        if (text.isNotEmpty && seenEntries.add(text)) {
+          entries.add(text);
+        }
+        if (entries.length >= 100) break;
+      }
+      if (entries.isNotEmpty) {
+        presets.add(DrawPreset(name: name, entries: entries));
+      }
+      if (presets.length >= 50) break;
+    }
+    return presets;
+  } on FormatException {
+    return const [];
+  }
 }

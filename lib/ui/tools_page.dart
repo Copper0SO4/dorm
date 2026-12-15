@@ -102,6 +102,7 @@ class _ToolsPageState extends State<ToolsPage> {
                   mode: DrawMode.draw,
                   members: members,
                   panelWidth: _panelWidth,
+                  controller: widget.controller,
                 ),
               ),
               Visibility(
@@ -111,6 +112,7 @@ class _ToolsPageState extends State<ToolsPage> {
                   mode: DrawMode.teams,
                   members: members,
                   panelWidth: _panelWidth,
+                  controller: widget.controller,
                 ),
               ),
               Visibility(

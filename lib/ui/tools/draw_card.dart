@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/draw.dart';
 import '../../domain/ledger.dart';
+import '../../domain/preferences.dart';
 import '../common.dart';
 import 'draw_ceremony.dart';
 import 'group_board.dart';
@@ -16,11 +17,13 @@ class DrawCard extends StatefulWidget {
     required this.mode,
     required this.members,
     required this.panelWidth,
+    this.controller,
   });
 
   final DrawMode mode;
   final List<String> members;
   final double panelWidth;
+  final DormController? controller;
 
   @override
   State<DrawCard> createState() => _DrawCardState();
@@ -34,6 +37,7 @@ class _DrawCardState extends State<DrawCard>
     ..addStatusListener(_finish);
   late var _requested = _teams ? 2 : 1;
   List<String>? _custom;
+  String? _activePresetName;
   List<List<String>>? _pending;
   List<List<String>>? _result;
   bool _showCeremony = false;
@@ -58,9 +62,14 @@ class _DrawCardState extends State<DrawCard>
     });
   }
 
-  void _setOptions({required List<String>? roster, required int count}) {
+  void _setOptions({
+    required List<String>? roster,
+    required int count,
+    String? presetName,
+  }) {
     setState(() {
       _custom = roster;
+      _activePresetName = roster == null ? null : presetName;
       _requested = count;
       if (_teams) {
         _result = null;
@@ -68,6 +77,66 @@ class _DrawCardState extends State<DrawCard>
       }
       _error = null;
     });
+  }
+
+  Future<void> _savePreset() async {
+    final controller = widget.controller;
+    final entries = _custom;
+    if (controller == null || entries == null || entries.isEmpty) return;
+    var draft = _activePresetName ?? '';
+    String? savedName;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => EditorDialog(
+        title: '保存抽签名单',
+        action: '保存',
+        fields: TextFormField(
+          initialValue: draft,
+          autofocus: true,
+          maxLength: 24,
+          decoration: const InputDecoration(
+            labelText: '预设名称',
+            hintText: '例如：谁拿外卖、周末去哪玩',
+            helperText: '保存在本机，下次可直接点选复用',
+          ),
+          onChanged: (text) => draft = text,
+        ),
+        onSave: () {
+          final name = draft.trim();
+          if (name.isEmpty) throw const InputException('请输入预设名称');
+          savedName = name;
+        },
+      ),
+    );
+    if (confirmed != true || savedName == null || !mounted) return;
+    final name = savedName!;
+    final snapshot = List<String>.unmodifiable(entries);
+    controller.updatePreferences((prefs) {
+      final next = [
+        for (final preset in prefs.drawPresets)
+          if (preset.name != name) preset,
+        DrawPreset(name: name, entries: snapshot),
+      ];
+      return prefs.copyWith(drawPresets: next);
+    });
+    setState(() => _activePresetName = name);
+    notify(context, '已保存「$name」');
+  }
+
+  void _deletePreset(String name) {
+    final controller = widget.controller;
+    if (controller == null) return;
+    controller.updatePreferences((prefs) {
+      final next = [
+        for (final preset in prefs.drawPresets)
+          if (preset.name != name) preset,
+      ];
+      return prefs.copyWith(drawPresets: next);
+    });
+    if (_activePresetName == name) {
+      setState(() => _activePresetName = null);
+    }
+    notify(context, '已删除「$name」');
   }
 
   Future<void> _edit() async {
@@ -166,6 +235,9 @@ class _DrawCardState extends State<DrawCard>
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final roster = _roster;
+    final savedPresets =
+        widget.controller?.repository.preferences.drawPresets ??
+        const <DrawPreset>[];
     final busy = _pending != null;
     final minimum = _teams ? 2 : 1;
     final limit = min(100, roster.length);
@@ -189,13 +261,27 @@ class _DrawCardState extends State<DrawCard>
                 Text(
                   _custom == null
                       ? '寝室成员 · ${roster.length} 人'
-                      : '自定义名单 · ${roster.length} 项',
+                      : '${_activePresetName ?? '自定义名单'} · ${roster.length} 项',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
-                TextButton.icon(
-                  onPressed: busy ? null : _edit,
-                  icon: const Icon(Icons.edit_outlined),
-                  label: Text(roster.isEmpty ? '添加名单' : '编辑名单'),
+                Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (widget.controller != null &&
+                        _custom != null &&
+                        _custom!.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: busy ? null : _savePreset,
+                        icon: const Icon(Icons.bookmark_add_outlined),
+                        label: const Text('保存'),
+                      ),
+                    TextButton.icon(
+                      onPressed: busy ? null : _edit,
+                      icon: const Icon(Icons.edit_outlined),
+                      label: Text(roster.isEmpty ? '添加名单' : '编辑名单'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -209,7 +295,7 @@ class _DrawCardState extends State<DrawCard>
                     _label('+ ${roster.length - 8}', colors),
                 ],
               ),
-            if (_custom != null || !_teams)
+            if (_custom != null || !_teams || savedPresets.isNotEmpty)
               Wrap(
                 spacing: 8,
                 runSpacing: 4,
@@ -221,7 +307,8 @@ class _DrawCardState extends State<DrawCard>
                           ? null
                           : () => _setOptions(roster: null, count: count),
                     ),
-                  if (!_teams)
+                  if (!_teams &&
+                      !savedPresets.any((preset) => preset.name == '今晚吃什么'))
                     ActionChip(
                       label: const Text('今晚吃什么'),
                       onPressed: busy
@@ -229,7 +316,23 @@ class _DrawCardState extends State<DrawCard>
                           : () => _setOptions(
                               roster: ['食堂', '麻辣烫', '饺子', '煲仔饭', '火锅'],
                               count: 1,
+                              presetName: '今晚吃什么',
                             ),
+                    ),
+                  for (final preset in savedPresets)
+                    InputChip(
+                      label: Text(preset.name),
+                      selected:
+                          _custom != null && _activePresetName == preset.name,
+                      onPressed: busy
+                          ? null
+                          : () => _setOptions(
+                              roster: preset.entries,
+                              count: count,
+                              presetName: preset.name,
+                            ),
+                      onDeleted: busy ? null : () => _deletePreset(preset.name),
+                      deleteButtonTooltipMessage: '删除预设',
                     ),
                 ],
               ),
