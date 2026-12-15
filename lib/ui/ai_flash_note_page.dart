@@ -140,9 +140,9 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
       _statusError = null;
     });
     try {
-      final bytes = await _clipboardImage.readClipboardImageBytes();
+      final image = await _clipboardImage.readClipboardImage();
       if (!mounted) return;
-      _attachImage(bytes, name: '剪贴板截图.png', mime: 'image/png');
+      _attachImage(image.bytes, name: image.name, mime: image.mime);
     } on ClipboardImageException catch (e) {
       if (mounted) setState(() => _statusError = e.message);
     } catch (e) {
@@ -155,6 +155,14 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
   }
 
   Future<void> _handlePasteShortcut() async {
+    if (_clipboardImage.supportsClipboardImage) {
+      final image = await _clipboardImage.tryReadClipboardImage();
+      if (image != null && mounted) {
+        _attachImage(image.bytes, name: image.name, mime: image.mime);
+        return;
+      }
+    }
+
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       final text = data?.text;
@@ -172,16 +180,8 @@ class _AiFlashNotePageState extends State<AiFlashNotePage> {
             selection: TextSelection.collapsed(offset: offset),
           );
         });
-        return;
       }
     } catch (_) {}
-
-    if (_clipboardImage.supportsClipboardImage) {
-      final bytes = await _clipboardImage.tryReadClipboardImageBytes();
-      if (bytes != null && mounted) {
-        _attachImage(bytes, name: '剪贴板截图.png', mime: 'image/png');
-      }
-    }
   }
 
   void _showAttachmentPreviewDialog() {
